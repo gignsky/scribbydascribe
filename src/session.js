@@ -15,6 +15,7 @@ import { buildLines, buildTracks, clock, toJson, toMarkdown, toSrt } from './out
 import { SpeakerClusters, rawSpeakerId } from './diarize.js';
 import { getMembers } from './transpose.js';
 import { LIVE_FILE, liveChat, liveHeader, liveMark, liveSpeech } from './livenotes.js';
+import { DEFAULT_AUTHOR, INBOX_DIR, Inbox, PostError, messageFor } from './inbox.js';
 
 function stamp(d) {
   return d.toISOString().replace(/[:]/g, '-').replace(/\..+$/, '');
@@ -118,6 +119,7 @@ export class RecordingSession {
   #writes = new Set(); // clip files still being written to disk
   #suspended = false; // shutting down for a restart: unfinished work is kept, not failed
   #liveWrites = Promise.resolve(); // keeps live.md appends in order
+  #inbox = null; // the inbox/ watcher, while posts are accepted
   #connect;
 
   /**
@@ -166,11 +168,74 @@ export class RecordingSession {
     this.#live(liveHeader({ ...this.meta, startedBy: this.startedBy.tag }));
     await this.#writeMeta();
     this.#watchConnection();
+    await this.#openInbox();
   }
 
   /** Whether this session keeps live notes (live.md) as it goes. */
   get liveNotes() {
     return this.#cfg.liveNotes !== false;
+  }
+
+  /** Whether this session takes posts from its inbox/ folder. See inbox.js. */
+  get inbox() {
+    return this.#cfg.inbox !== false;
+  }
+
+  #newInbox() {
+    return new Inbox({
+      dir: join(this.dir, INBOX_DIR),
+      pollMs: this.#cfg.inboxPollMs ?? 2_000,
+      held: () => this.pausedAt > 0,
+      post: (name, post) => this.#post(name, post),
+      log: (m) => console.log(`[inbox] ${this.voiceChannel.name}: ${m}`),
+    });
+  }
+
+  /** Start taking posts: at the start, and again after a restart. */
+  async #openInbox() {
+    if (!this.inbox || this.#inbox) return;
+    this.#inbox = this.#newInbox();
+    await this.#inbox.start();
+  }
+
+  /**
+   * Stop taking posts, waiting for one in flight. With a reason, whatever
+   * is still waiting is filed under failed/ with it; without one (a restart)
+   * it stays where it is for the restore.
+   */
+  async #closeInbox(why = null) {
+    const inbox = this.#inbox ?? (this.inbox && this.dir ? this.#newInbox() : null);
+    this.#inbox = null;
+    if (!inbox) return;
+    await inbox.stop();
+    if (why) await inbox.abandon(why);
+  }
+
+  /**
+   * One inbox file: post it in Discord, then record it like a /roll. Thrown
+   * errors are the reason in the file's .error sidecar.
+   * @param {string} name the file's name in inbox/
+   * @param {{ author: string, channel: string|null, title: string|null, body: string }} post
+   */
+  async #post(name, post) {
+    let channel = this.textChannel;
+    if (post.channel) {
+      channel = await this.guild.channels.fetch(post.channel).catch(() => null);
+      if (!channel) throw new PostError(`channel ${post.channel} is not in ${this.guild.name}`);
+    }
+    if (!channel) throw new PostError('the recording has no text channel to post in; name one with "channel:" in the front matter');
+    if (typeof channel.isTextBased === 'function' && !channel.isTextBased()) throw new PostError(`#${channel.name} is not a text channel`);
+    const at = Date.now();
+    // Nobody gets pinged by a post, whatever it mentions.
+    const payload = { ...messageFor(post, name), allowedMentions: { parse: [] } };
+    let sent;
+    try {
+      sent = await channel.send(payload);
+    } catch (err) {
+      throw new PostError(`Discord refused the message: ${err.message}`);
+    }
+    const attachments = [...(sent?.attachments?.values?.() ?? [])].map((a) => ({ name: a.name, url: a.url }));
+    this.recordPost({ at, messageId: sent?.id ?? null, channel, author: post.author, text: post.body.trimEnd(), attachments, file: name });
   }
 
   /** Append to live.md, in order, after everything appended before. */
@@ -352,7 +417,9 @@ export class RecordingSession {
     // `live` tells a reader of live.md (Ready Room) that the file is still
     // growing; it turns false once the transcript is written.
     const live = this.liveNotes ? { live: this.#phase !== 'done', liveNotes: LIVE_FILE } : {};
-    await writeFile(join(this.dir, 'session.json'), JSON.stringify({ ...this.meta, speakers, ...live, ...extra }, null, 2) + '\n');
+    // `inbox` names the folder a writer can post into, while posts are taken.
+    const inbox = this.inbox && !this.stopping ? { inbox: INBOX_DIR } : {};
+    await writeFile(join(this.dir, 'session.json'), JSON.stringify({ ...this.meta, speakers, ...live, ...inbox, ...extra }, null, 2) + '\n');
   }
 
   /** Where the session is now: recording, paused, or one of the finishing steps. */
@@ -431,6 +498,30 @@ export class RecordingSession {
     return true;
   }
 
+  /**
+   * A post from the inbox, after it went out: the bot's own messages are
+   * never recorded, so, like a /roll, it goes in here, credited to the
+   * front-matter author. The inbox holds posts while the recording is
+   * paused, so this does not check the pause: a post that began before one
+   * and landed during it still belongs to the recording.
+   */
+  recordPost({ at = Date.now(), messageId = null, channel, author = DEFAULT_AUTHOR, text, attachments = [], file = null }) {
+    if (!this.startedAt || at < this.startedAt) return false;
+    this.#addChat({
+      atMs: at - this.startedAt,
+      messageId,
+      channelId: channel?.id ?? null,
+      channel: channel?.name ?? channel?.id ?? null,
+      authorId: this.guild.client?.user?.id ?? null,
+      author,
+      bot: true,
+      text,
+      attachments,
+      post: file,
+    });
+    return true;
+  }
+
   #addChat(entry) {
     this.#chat.push(entry);
     this.#live(liveChat(entry));
@@ -479,6 +570,7 @@ export class RecordingSession {
     // Anyone already talking won't raise a fresh 'start' until they next go
     // quiet, so pick them up now.
     for (const userId of this.connection.receiver.speaking.users.keys()) this.#listen(userId);
+    this.#inbox?.kick(); // posts that waited out the pause
     this.#writeMeta().catch((err) => console.error('[session] writing session.json failed:', err.message));
     return true;
   }
@@ -505,6 +597,8 @@ export class RecordingSession {
     // Flush every open clip, then hang up.
     this.#flushActive();
     this.connection?.destroy();
+    // A post in flight goes out and is recorded; the rest are filed as failed.
+    await this.#closeInbox('the recording stopped before this was posted');
 
     this.#drain = { atMs: Date.now(), audioDoneMs: this.#audioDoneMs };
     while (this.#jobs.size) await Promise.allSettled([...this.#jobs]);
@@ -570,6 +664,7 @@ export class RecordingSession {
       this.#flushActive();
       this.connection?.destroy();
     }
+    await this.#closeInbox(); // files still waiting are picked up after the restart
     await Promise.allSettled([...this.#writes]);
     return true;
   }
@@ -670,6 +765,7 @@ export class RecordingSession {
     }
     if (!this.pausedAt) for (const userId of this.connection.receiver.speaking.users.keys()) this.#listen(userId);
     this.#writeMeta().catch((err) => console.error('[session] writing session.json failed:', err.message));
+    await this.#openInbox();
   }
 
   /** Not coming back: the session ends where the restart began. Then stop() it. */
