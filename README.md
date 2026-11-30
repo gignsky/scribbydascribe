@@ -59,7 +59,7 @@ Then:
 Please read this before you record anyone.
 
 - **Everyone is told.** `/scribe start` posts one notice, in the channel it was run in, and Scribby then says so out loud in the call: a short greeting that the call is being recorded and transcribed. Anyone who joins while it is recording gets the same greeting, by name, once. The chat is not pinged for each arrival; the maintainer can switch the greeting to a rate-limited text line instead (`SCRIBBYDASCRIBE_JOIN_NOTICE`, below). Pausing and resuming are announced where the command was run.
-- **What is kept:** the audio of each speaker, the transcript, and, while recording, messages posted in any text channel the bot can see (a channel hidden from the bot's role is never read, and the maintainer can turn chat recording off altogether). Nothing is captured while a recording is paused.
+- **What is kept:** the audio of each speaker, the transcript, and, while recording, messages posted in any text channel the bot can see, with any small text file posted along (a channel hidden from the bot's role is never read, and the maintainer can turn chat recording off altogether). Nothing is captured while a recording is paused.
 - **Live notes:** while a recording runs, the transcript so far is also kept on the host as it is transcribed (`live.md`), so the maintainer's own tools can read the call while it is still going. The start announcement says so.
 - **Where it lives:** on the maintainer's own machine, not a cloud service. Speech is turned into text on that machine too (with Whisper), so audio is never sent to a transcription company.
 - **Who sees it:** the transcript is posted in your server. Exports only ever show your own server's sessions to people in your server.
@@ -111,13 +111,15 @@ A pause does not stop the session clock. The paused stretch is silence in the au
 
 ### Text chat
 
-While a recording runs, every message posted in any text channel the bot can see is kept, including threads, the voice channel's own chat and other bots' messages (dice rollers, say). Each message gets its offset from the session start, so it lines up with the speech. In `transcript.md` it reads `💬 **[00:14:02] Ferren in #dice:** rolled 17`. Attachments are kept as links. The bot's own messages are skipped, and so is anything posted while the recording is paused. Edits and deletions after a message is posted are not tracked.
+While a recording runs, every message posted in any text channel the bot can see is kept, including threads, the voice channel's own chat and other bots' messages (dice rollers, say). Each message gets its offset from the session start, so it lines up with the speech. In `transcript.md` it reads `💬 **[00:14:02] Ferren in #dice:** rolled 17`. The bot's own messages are skipped, and so is anything posted while the recording is paused. Edits and deletions after a message is posted are not tracked.
+
+Attachments are kept as links, and text ones are also kept as files, because Discord's links expire within a day or so. A Markdown, `.txt`, JSON or CSV file (or anything Discord serves as `text/*`) of up to 256 KiB (`SCRIBBYDASCRIBE_ATTACHMENT_MAX_BYTES`) is downloaded as soon as the message arrives, in the background, into `attachments/<message id>-<name>` in the session folder, whole and untouched. Its content is then shown under the chat line: in `transcript.md` in full, quoted (`> `) when it is Markdown and fenced otherwise, and in `live.md` as a paragraph of its own that names the message's time and author, cut to 40 lines (`SCRIBBYDASCRIBE_ATTACHMENT_LIVE_LINES`) with a pointer to the file for the rest. `transcript.json` and the exports record the file's `path` and `bytes` on the attachment. Images, audio, PDFs and files over the cap stay links; so does a text file whose download fails, with the reason in the log. After a restart, a text attachment that was not saved before the bot went down is fetched once more.
 
 This needs Discord's privileged **Message Content** intent (see the setup steps below). The bot checks on startup whether it has been granted it, and if not simply doesn't ask for it: voice is still recorded, and a line in the log says chat is not. Set `SCRIBBYDASCRIBE_RECORD_CHAT=false` to turn chat recording off and stop the check.
 
 ### Live notes
 
-While a recording runs, `live.md` in the session folder grows as each clip is transcribed, in the same format as [scribby-live](#scribby-live-a-live-transcript-in-a-text-file-cli): one Markdown paragraph per utterance, `**[00:14:02] Lilu:** text`, with chat (`💬`) and notes about the recording itself (`_[00:20:10] Recording paused by Gig._`) between them. It is only ever appended to, a whole paragraph per write, so anything reading it while it grows (`tail -f`, Ready Room) never sees half a line.
+While a recording runs, `live.md` in the session folder grows as each clip is transcribed, in the same format as [scribby-live](#scribby-live-a-live-transcript-in-a-text-file-cli): one Markdown paragraph per utterance, `**[00:14:02] Lilu:** text`, with chat (`💬`), the content of text files posted in chat (`📎`, a moment after their line, once downloaded; see [Text chat](#text-chat)) and notes about the recording itself (`_[00:20:10] Recording paused by Gig._`) between them. It is only ever appended to, a whole paragraph per write, so anything reading it while it grows (`tail -f`, Ready Room) never sees half a line.
 
 Clips are transcribed as they finish, not in the order they were said, so a line can land a few seconds out of sequence; every line carries its own time. A line appears after the speaker pauses, or after 10 s of unbroken speech (`SCRIBBYDASCRIBE_MAX_CLIP_MS`), plus however long transcription takes. If transcription is behind, `/scribe status` says by how much.
 
@@ -189,6 +191,7 @@ The roster itself (who is declared behind which account, per server) lives in `t
 | `start_ms`, `end_ms` | Offsets from the session start (equal, for chat) |
 | `start_at` | ISO time the line was said or posted |
 | `text` | What was said or posted; chat attachments are appended as URLs |
+| `attachments` | For chat, the saved text attachments as `<session folder>/attachments/<file>` paths, space-separated; empty otherwise |
 
 JSONL has one JSON object per line. CSV has a header row and uses CRLF line endings, with RFC 4180 quoting. Discord caps a bot's upload at 10 MiB. A larger export is saved on the host in `/var/lib/scribbydascribe/exports/` (`SCRIBBYDASCRIBE_EXPORT_DIR` in the container) instead, and the reply names the file.
 
@@ -207,6 +210,7 @@ An `audio` export is one Ogg Opus file per session, named after its folder: the 
 | `inbox/` | Where something outside the bot drops a Markdown file to have it posted into the call (see [Posting into a call](#posting-into-a-call)). Posted files end up in `inbox/posted/`, failed ones in `inbox/failed/` with a `.error` beside each. |
 | `events.jsonl` | Transcribed clips, appended as the call goes, so a crash still leaves a record. |
 | `chat.jsonl` | Text messages posted anywhere in the server during the recording, appended as they arrive, and posts made through the inbox (`"bot": true`, with `post` naming the file). They are also interleaved into `transcript.md` (marked 💬) and listed under `chat` in `transcript.json`. |
+| `attachments/<message id>-<name>` | Text files posted in chat (Markdown, `.txt`, JSON, CSV, up to the size cap), saved as posted. `transcript.json` names each on its message as `path`. |
 | `resume.json` | Only while the bot is down mid-recording: what it needs to carry on. It is removed when the session is picked up again. |
 | `session.json` | Metadata. `startedAtMs` is the sync anchor: every timestamp is an offset from it. `live` says whether `live.md` is still growing; `inbox` names the inbox folder while posts are taken. |
 | `tracks/<name>.ogg` | One track per speaker. Every track is exactly as long as the session and is silent while that person isn't talking. |
@@ -281,6 +285,8 @@ These are all environment variables. The defaults suit spacedock.
 | `SCRIBBYDASCRIBE_RESUME_AFTER_RESTART` | `true` | On a container stop, suspend recordings and carry on with them when the bot starts again, instead of finishing them. |
 | `SCRIBBYDASCRIBE_RESUME_WINDOW_MS` | `900000` | If the bot is down longer than this, suspended recordings are finished as they stood instead of resumed. |
 | `SCRIBBYDASCRIBE_RECORD_CHAT` | `true` | Also record text messages posted in the server while recording. Needs the Message Content intent. |
+| `SCRIBBYDASCRIBE_ATTACHMENT_MAX_BYTES` | `262144` | A text attachment posted in chat (Markdown, `.txt`, JSON, CSV, or anything served as `text/*`) up to this size is saved into the session folder and inlined in the transcript; bigger ones, images and audio stay links. `0` keeps every attachment as a link. |
+| `SCRIBBYDASCRIBE_ATTACHMENT_LIVE_LINES` | `40` | How many lines of a saved attachment `live.md` shows, with a pointer to the file for the rest. The transcript always has all of it. |
 | `SCRIBBYDASCRIBE_EXPORT_DIR` | `/data/exports` | Where an export too big to upload to Discord is saved. On spacedock that is `/var/lib/scribbydascribe/exports`. |
 | `SCRIBBYDASCRIBE_VOICE_SPLIT_THRESHOLD` | `0.75` | `/scribe transpose`'s voice-matching cosine similarity (0-1). Lower catches more of the same person's lines but blurs similar voices together; higher keeps voices apart but can splinter one person into several. |
 | `SCRIBBYDASCRIBE_NOTIFY_OWNER` | `true` | DM the bot's owner whenever someone else starts a recording, on any server: who started it, the server, the voice channel and a link to it. Recordings the owner starts are not reported. The owner must share a server with the bot and accept DMs from it. |

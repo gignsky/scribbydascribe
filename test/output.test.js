@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildLines, buildTracks, clock, paragraphs, safeName, toMarkdown, toSrt } from '../src/output.js';
+import { buildLines, buildTracks, chatBlock, chatLine, clock, paragraphs, safeName, toMarkdown, toSrt } from '../src/output.js';
 import { toWav, SAMPLES_PER_MS } from '../src/audio.js';
 
 const entries = [
@@ -34,6 +34,27 @@ test('markdown and srt render', () => {
   const srt = toSrt(lines);
   assert.match(srt, /^1\n00:00:01,000 --> 00:00:02,500\nGig: Good evening\.\n/);
   assert.equal(clock(3_723_000), '01:02:03');
+});
+
+test('a chat line links its attachments, and inlines the saved text ones under it', () => {
+  const m = {
+    atMs: 62_000, author: 'Ferren', channel: 'general', text: 'Handout:',
+    attachments: [
+      { name: 'map.png', url: 'https://cdn/map.png' },
+      { name: 'rules.md', url: 'https://cdn/rules.md', path: 'attachments/5-rules.md', bytes: 20 },
+      { name: 'late.md', url: 'https://cdn/late.md', path: 'attachments/5-late.md', bytes: 3 }, // saved, but its file is gone
+    ],
+  };
+  const line = '💬 **[00:01:02] Ferren in #general:** Handout: [map.png](https://cdn/map.png) [rules.md](https://cdn/rules.md) (saved as attachments/5-rules.md) [late.md](https://cdn/late.md) (saved as attachments/5-late.md)\n';
+  assert.equal(chatLine(m), line);
+  assert.equal(chatBlock(m), line, 'nothing to inline without the contents');
+  const contents = new Map([['attachments/5-rules.md', '# Rules\n\nNo metagaming.\n']]);
+  assert.equal(chatBlock(m, contents), line + '\n📎 **rules.md**\n>\n> # Rules\n>\n> No metagaming.\n');
+
+  const meta = { guildName: 'Realm', channelName: 'Council', startedAt: '2026-09-24T20:00:00.000Z', durationMs: 90_000 };
+  const md = toMarkdown(meta, buildLines(entries), [m], contents);
+  assert.match(md, /\*\*\[00:00:05\] Ferren:\*\* Aye\.\n\n💬 \*\*\[00:01:02\] Ferren in #general:\*\* Handout: .*\n\n📎 \*\*rules\.md\*\*\n>\n> # Rules\n>\n> No metagaming\.\n$/);
+  assert.doesNotMatch(toMarkdown(meta, [], [m]), /📎/, 'links only when no contents are given');
 });
 
 test('safeName keeps names readable and filesystem-safe', () => {

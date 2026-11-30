@@ -11,6 +11,7 @@
 
 import { formatLine } from './live.js';
 import { chatLine, clock } from './output.js';
+import { renderAttachment } from './attachments.js';
 
 export const LIVE_FILE = 'live.md';
 
@@ -32,9 +33,25 @@ export function liveSpeech({ offsetMs, speaker, segments }) {
   return formatLine(at, speaker, text, 'md');
 }
 
-/** A chat message, as transcript.md shows it, as its own paragraph. */
+/**
+ * A chat message, as transcript.md shows it, as its own paragraph. Its
+ * attachments are links here: a text attachment's content follows later as
+ * {@link liveAttachment}, once it is downloaded.
+ */
 export function liveChat(m) {
   return chatLine(m) + '\n';
+}
+
+/**
+ * The content of a text attachment, once saved, as a block of its own that
+ * refers back to the message it came with (`📎 **[00:14:02] notes.md**`,
+ * posted by whom and where), since the chat line was written as the message
+ * arrived and live.md is never rewritten. At most `maxLines` lines are
+ * shown; a note points at the saved file for the rest.
+ */
+export function liveAttachment(m, attachment, content, { maxLines } = {}) {
+  const heading = `📎 **[${clock(m.atMs)}] ${attachment.name}** (posted by ${m.author} in #${m.channel}, saved as ${attachment.path})`;
+  return renderAttachment(attachment, content, { heading, maxLines }) + '\n';
 }
 
 /** A note about the recording itself: `_[00:12:30] Recording paused by Gig._` */
