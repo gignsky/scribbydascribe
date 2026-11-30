@@ -50,6 +50,19 @@ export function loadWorkerConfig() {
     // 'transcribe', or 'translate' (speech in any language to English text).
     whisperTask: str('WHISPER_TASK', 'transcribe'),
     whisperThreads: int('WHISPER_THREADS', 0),
+    // The hallucination sieve (worker/segment_filter.py). A segment is
+    // dropped when Whisper's no_speech_prob is above the first, or when its
+    // text is a stock Whisper invention ("Thank you.", "You", subtitle
+    // credits) and either its avg_logprob is below the second or the clip is
+    // shorter than the third (ms). null: the worker's defaults (0.6, -1.0,
+    // 1500). Each drop is logged with its numbers at debug level.
+    whisperMaxNoSpeech: float('WHISPER_MAX_NO_SPEECH', null),
+    whisperMinLogprob: float('WHISPER_MIN_LOGPROB', null),
+    whisperMinPhraseMs: int('WHISPER_MIN_PHRASE_MS', null),
+    whisperLogLevel: str('WHISPER_LOG_LEVEL', null),
+    // House words for every server, comma-separated, on top of the per-server
+    // glossary files under <dataDir>/glossary/ (src/vocabulary.js).
+    glossary: str('SCRIBBYDASCRIBE_GLOSSARY', ''),
   };
 }
 
@@ -68,6 +81,16 @@ export function loadConfig() {
     // Also keep text messages posted anywhere in the server while recording.
     // Needs the Message Content intent switched on in the developer portal.
     recordChat: bool('SCRIBBYDASCRIBE_RECORD_CHAT', true),
+    // A text attachment posted in chat while recording (Markdown, .txt,
+    // JSON, CSV, or anything served as text/*) up to this many bytes is
+    // downloaded into the session folder as it arrives and inlined in the
+    // transcript, since Discord's CDN links expire. Bigger files, images and
+    // audio stay links. 0 keeps every attachment as a link.
+    attachmentMaxBytes: int('SCRIBBYDASCRIBE_ATTACHMENT_MAX_BYTES', 256 * 1024),
+    // How many lines of a saved attachment live.md shows under the chat
+    // line, with a pointer to the file for the rest. The transcript always
+    // has all of it.
+    attachmentLiveLines: int('SCRIBBYDASCRIBE_ATTACHMENT_LIVE_LINES', 40),
     // Where /scribe export saves files too big to upload to Discord.
     exportDir: str('SCRIBBYDASCRIBE_EXPORT_DIR', '/data/exports'),
     // A speaker's clip ends after this much silence (ms).

@@ -61,7 +61,8 @@ buildNpmPackage {
   # Unit tests. The speech round trip needs to download a Whisper model, which
   # the build sandbox cannot, so it is left to `npm test` in the dev shell.
   doCheck = true;
-  nativeCheckInputs = [ ffmpeg-headless ];
+  # python runs the worker's own unit tests (worker/test_*.py) via test/worker.test.js.
+  nativeCheckInputs = [ ffmpeg-headless python ];
   checkPhase = ''
     runHook preCheck
     export SCRIBBYDASCRIBE_SKIP_E2E=1

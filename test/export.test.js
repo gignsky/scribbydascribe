@@ -74,8 +74,8 @@ test('renderExport writes valid jsonl and csv', async () => {
 
   const csv = renderExport(rows, 'csv');
   assert.ok(csv.startsWith(COLUMNS.join(',') + '\r\n'));
-  assert.match(csv, /,"Aye, ""so"" be it, then\."\r\n/);
-  assert.match(csv, /,"Line one\nline two"\r\n$/);
+  assert.match(csv, /,"Aye, ""so"" be it, then\.",\r\n/);
+  assert.match(csv, /,"Line one\nline two",\r\n$/);
   assert.equal(renderExport([], 'jsonl'), '');
 });
 
@@ -83,12 +83,18 @@ test('exportRows includes chat messages as kind=chat rows', () => {
   const s = {
     folder: 'f', guildName: 'Realm', channelName: 'Council', startedAt: '2026-09-24T20:00:00.000Z', startedAtMs: Date.UTC(2026, 8, 24, 20),
     lines: [{ startMs: 1000, endMs: 2000, speakerId: 'a', speaker: 'Gig', text: 'Roll.' }],
-    chat: [{ atMs: 1500, channel: 'dice', authorId: 'b', author: 'Ferren', text: '17', attachments: [{ name: 'x.png', url: 'https://cdn/x.png' }] }],
+    chat: [{
+      atMs: 1500, channel: 'dice', authorId: 'b', author: 'Ferren', text: '17',
+      attachments: [
+        { name: 'x.png', url: 'https://cdn/x.png' },
+        { name: 'notes.md', url: 'https://cdn/notes.md', path: 'attachments/9-notes.md', bytes: 12 },
+      ],
+    }],
   };
   const rows = exportRows([s]);
-  assert.deepEqual(rows.map((r) => [r.kind, r.text_channel, r.speaker, r.start_ms, r.text]), [
-    ['speech', '', 'Gig', 1000, 'Roll.'],
-    ['chat', 'dice', 'Ferren', 1500, '17 https://cdn/x.png'],
+  assert.deepEqual(rows.map((r) => [r.kind, r.text_channel, r.speaker, r.start_ms, r.text, r.attachments]), [
+    ['speech', '', 'Gig', 1000, 'Roll.', ''],
+    ['chat', 'dice', 'Ferren', 1500, '17 https://cdn/x.png https://cdn/notes.md', 'f/attachments/9-notes.md'],
   ]);
   assert.match(choiceFor({ ...s, durationMs: 1, key: 'k' }).description, /1 chat message\(s\)/);
 });

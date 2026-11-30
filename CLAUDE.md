@@ -18,11 +18,13 @@ A Discord bot that records voice calls and writes per-speaker, timestamped trans
 | `src/session.js` | one recording: voice receive, a clip per speaker's turn, pause/resume, text chat, the transcription queue and its progress, live notes (`live.md`), final outputs, and suspend/restore across a restart (`resume.json`) |
 | `src/cli.js`, `src/live.js` | `scribby-live`: the no-Discord CLI. Listens to a mic/monitor (parecord or pw-record) or a raw PCM file/stdin, cuts it into clips at pauses (`Endpointer`), and appends one `[HH:MM:SS] label: text` entry per utterance (Markdown by default) to a file that readers can tail while it grows |
 | `src/livenotes.js` | the lines of `live.md`, the transcript a session appends as the call goes (scribby-live's format), for reading during the call |
+| `src/attachments.js` | text attachments posted in chat: which are saved (type, size cap), the safe file name under `attachments/`, the download, and the quoted/fenced block that inlines one under its chat line |
 | `src/inbox.js` | the other direction: `inbox/` in a session folder, watched (fs.watch plus a poll) for Markdown files to post into the call; parses the front matter, splits a long body into an attachment, and moves each file to `posted/` or `failed/` exactly once. The posting and `recordPost` are in `src/session.js`; the writer's contract is "Posting into a call" in the README |
 | `src/audio.js` | PCM helpers and `ClipBuilder` (keeps clips true to the wall clock) |
-| `src/transcriber.js` | drives the Python worker over JSON lines on stdin/stdout, and measures its speed for the status time estimates |
+| `src/transcriber.js` | drives the Python worker over JSON lines on stdin/stdout (a clip's job carries its `vocabulary`), and measures its speed for the status time estimates |
+| `src/vocabulary.js` | the house vocabulary Whisper is primed with per clip: the glossary files (`<dataDir>/glossary/<guildId>.md`, `default.md`, `SCRIBBYDASCRIBE_GLOSSARY`), the names, and the capped `initial_prompt` sentence and `hotwords` |
 | `src/output.js` | transcript md/srt/json and ffmpeg-built aligned speaker tracks |
-| `worker/transcribe.py` | long-lived faster-whisper process |
+| `worker/transcribe.py` | long-lived faster-whisper process; `worker/segment_filter.py` is its drop rule for hallucinated segments, a pure function with its own unittest run by `test/worker.test.js` |
 | `nix/package.nix`, `nix/image.nix`, `flake.nix` | the program, the image (`packages.default`) and the dev shell |
 | `.roll-flow.toml` | the roll-flow declaration: branches, gates, versioning (see Workflow below) |
 | `deploy/scribbydascribe.nix` | reference copy of the spacedock service payload; the live copy is in `.dotfiles/containers/services/` |

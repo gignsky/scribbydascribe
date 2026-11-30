@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { RESUME_FILE, RecordingSession } from '../src/session.js';
-import { LIVE_FILE, liveHeader, liveMark, liveSpeech } from '../src/livenotes.js';
+import { LIVE_FILE, liveAttachment, liveChat, liveHeader, liveMark, liveSpeech } from '../src/livenotes.js';
 
 test('a transcribed clip is one paragraph, stamped where its speech starts', () => {
   const entry = {
@@ -24,6 +24,21 @@ test('notes about the recording and the header read as Markdown', () => {
   const head = liveHeader({ guildName: 'Column & Coin', channelName: 'Office', startedAtMs: 0, startedBy: 'gig' });
   assert.match(head, /^# Live notes: Office \(Column & Coin\), started /);
   assert.match(head, /Recording started by gig\. Times count from this moment\./);
+});
+
+test('a chat line is a paragraph of links; a saved attachment is a later paragraph pointing back at it', () => {
+  const m = { atMs: 842_000, author: 'Gig', channel: 'general', text: 'Notes:', attachments: [{ name: 'notes.md', url: 'https://cdn/notes.md?ex=1' }] };
+  assert.equal(liveChat(m), '💬 **[00:14:02] Gig in #general:** Notes: [notes.md](https://cdn/notes.md?ex=1)\n\n');
+  const saved = { ...m.attachments[0], path: 'attachments/42-notes.md', bytes: 30 };
+  assert.equal(
+    liveAttachment(m, saved, '# Plan\n\n1. Harrowgate\n2. The vault\n', { maxLines: 3 }),
+    '📎 **[00:14:02] notes.md** (posted by Gig in #general, saved as attachments/42-notes.md)\n>\n> # Plan\n>\n> 1. Harrowgate\n>\n> _… 1 more line(s) in attachments/42-notes.md._\n\n',
+  );
+  const csv = { name: 'loot.csv', path: 'attachments/43-loot.csv' };
+  assert.equal(
+    liveAttachment(m, csv, 'item,gp\nrope,1\n'),
+    '📎 **[00:14:02] loot.csv** (posted by Gig in #general, saved as attachments/43-loot.csv)\n```csv\nitem,gp\nrope,1\n```\n\n',
+  );
 });
 
 function fakeConnection() {
