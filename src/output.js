@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SAMPLES_PER_MS, wavPayload } from './audio.js';
+import { renderAttachment } from './attachments.js';
 
 /**
  * One line per Whisper segment, on the session timeline.
@@ -55,14 +56,36 @@ function srtClock(ms) {
   return `${clock(t)},${String(t % 1000).padStart(3, '0')}`;
 }
 
-/** One chat message as a transcript line: `💬 [00:01:02] Gig in #general: text` */
+/**
+ * One chat message as a transcript line: `💬 [00:01:02] Gig in #general: text`.
+ * Attachments are links; a saved one also says where it is in the folder.
+ */
 export function chatLine(m) {
-  const files = (m.attachments ?? []).map((a) => `[${a.name}](${a.url})`);
+  const files = (m.attachments ?? []).map((a) => `[${a.name}](${a.url})` + (a.path ? ` (saved as ${a.path})` : ''));
   const body = [m.text, ...files].filter(Boolean).join(' ');
   return `💬 **[${clock(m.atMs)}] ${m.author} in #${m.channel}:** ${body.replace(/\n+/g, ' ⏎ ')}\n`;
 }
 
-export function toMarkdown(meta, lines, chat = []) {
+/**
+ * A chat message with the content of its saved text attachments inlined
+ * under the line, in full. `contents` maps a saved attachment's `path` to
+ * what is in the file; attachments without one stay links.
+ * @param {Map<string, string>} [contents]
+ */
+export function chatBlock(m, contents) {
+  let out = chatLine(m);
+  for (const a of m.attachments ?? []) {
+    const content = a.path != null ? contents?.get(a.path) : undefined;
+    if (content != null) out += '\n' + renderAttachment(a, content);
+  }
+  return out;
+}
+
+/**
+ * @param {Map<string, string>} [attachments] the content of each saved
+ * chat attachment by its session-relative path, to inline
+ */
+export function toMarkdown(meta, lines, chat = [], attachments = undefined) {
   const started = new Date(meta.startedAt);
   const speakers = [...new Set(lines.map((l) => l.speaker))];
   const pauses = meta.pauses ?? [];
@@ -81,7 +104,7 @@ export function toMarkdown(meta, lines, chat = []) {
   ];
   const said = [
     ...paragraphs(lines).map((p) => ({ at: p.startMs, text: `**[${clock(p.startMs)}] ${p.speaker}:** ${p.text}\n` })),
-    ...chat.map((m) => ({ at: m.atMs, text: chatLine(m) })),
+    ...chat.map((m) => ({ at: m.atMs, text: chatBlock(m, attachments) })),
   ];
   if (!said.length) return head.join('\n') + '_Nothing was transcribed._\n';
   // Mark each pause where it happened, so a gap in the talk reads as intended.

@@ -81,6 +81,16 @@ export function loadConfig() {
     // Also keep text messages posted anywhere in the server while recording.
     // Needs the Message Content intent switched on in the developer portal.
     recordChat: bool('SCRIBBYDASCRIBE_RECORD_CHAT', true),
+    // A text attachment posted in chat while recording (Markdown, .txt,
+    // JSON, CSV, or anything served as text/*) up to this many bytes is
+    // downloaded into the session folder as it arrives and inlined in the
+    // transcript, since Discord's CDN links expire. Bigger files, images and
+    // audio stay links. 0 keeps every attachment as a link.
+    attachmentMaxBytes: int('SCRIBBYDASCRIBE_ATTACHMENT_MAX_BYTES', 256 * 1024),
+    // How many lines of a saved attachment live.md shows under the chat
+    // line, with a pointer to the file for the rest. The transcript always
+    // has all of it.
+    attachmentLiveLines: int('SCRIBBYDASCRIBE_ATTACHMENT_LIVE_LINES', 40),
     // Where /scribe export saves files too big to upload to Discord.
     exportDir: str('SCRIBBYDASCRIBE_EXPORT_DIR', '/data/exports'),
     // A speaker's clip ends after this much silence (ms).

@@ -1,7 +1,7 @@
 // One recording of one voice channel: join, capture each speaker's audio as
 // separate clips, transcribe as it goes, and write the results when stopped.
 
-import { mkdir, readFile, readdir, rm, writeFile, appendFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, writeFile, appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   joinVoiceChannel,
@@ -14,9 +14,10 @@ import { ClipBuilder, stereoToMono, toWav } from './audio.js';
 import { buildLines, buildTracks, clock, toJson, toMarkdown, toSrt } from './output.js';
 import { SpeakerClusters, rawSpeakerId } from './diarize.js';
 import { getMembers } from './transpose.js';
-import { LIVE_FILE, liveChat, liveHeader, liveMark, liveSpeech } from './livenotes.js';
+import { LIVE_FILE, liveAttachment, liveChat, liveHeader, liveMark, liveSpeech } from './livenotes.js';
 import { DEFAULT_AUTHOR, INBOX_DIR, Inbox, PostError, messageFor } from './inbox.js';
 import { Announcer } from './tts.js';
+import { attachmentPath, saveAttachment, shouldSave } from './attachments.js';
 import { loadGlossary, vocabularyFor } from './vocabulary.js';
 
 function stamp(d) {
@@ -121,6 +122,7 @@ export class RecordingSession {
   #drain = null; // { atMs, audioDoneMs } when stopped, to estimate time left
   #chat = []; // text messages posted in the server while recording
   #chatWrites = Promise.resolve(); // keeps chat.jsonl appends in order
+  #downloads = new Set(); // in-flight chat attachment downloads
   #done = new Set(); // clip files whose job has settled, to requeue the rest after a restart
   #writes = new Set(); // clip files still being written to disk
   #suspended = false; // shutting down for a restart: unfinished work is kept, not failed
@@ -129,6 +131,7 @@ export class RecordingSession {
   #announcer = null; // Scribby's voice, made on the first thing it says
   #glossary = null; // Promise<string[]>: the server's house words, read once per session
   #connect;
+  #fetch;
 
   /**
    * @param {object} o
@@ -137,10 +140,12 @@ export class RecordingSession {
    * @param {import('discord.js').User} o.startedBy
    * @param {(reason: string) => unknown} [o.onLost] called if the voice connection drops for good
    * @param {(channel: import('discord.js').VoiceBasedChannel) => Promise<import('@discordjs/voice').VoiceConnection>} [o.connect] for tests
+   * @param {typeof fetch} [o.fetch] downloads chat attachments; for tests
    */
-  constructor({ cfg, transcriber, voiceChannel, textChannel, startedBy, onLost = (reason) => this.stop(reason), connect = connectVoice }) {
+  constructor({ cfg, transcriber, voiceChannel, textChannel, startedBy, onLost = (reason) => this.stop(reason), connect = connectVoice, fetch = globalThis.fetch }) {
     this.onLost = onLost;
     this.#connect = connect;
+    this.#fetch = fetch;
     this.#cfg = cfg;
     this.#transcriber = transcriber;
     this.voiceChannel = voiceChannel;
@@ -519,12 +524,15 @@ export class RecordingSession {
   /**
    * Keep a text message posted anywhere in the server during the recording,
    * so it lines up with the speech. Like speech, nothing is kept while paused.
+   * Its attachments are kept as links, and the text ones (notes, a handout)
+   * are also downloaded, in the background, since the links expire.
    * @param {import('discord.js').Message} msg
    */
   recordMessage(msg) {
     if (this.stopping || this.pausedAt || !this.startedAt || msg.createdTimestamp < this.startedAt) return false;
     const text = msg.cleanContent;
-    const attachments = [...msg.attachments.values()].map((a) => ({ name: a.name, url: a.url }));
+    const posted = [...msg.attachments.values()];
+    const attachments = posted.map((a) => ({ name: a.name, url: a.url }));
     if (!text && !attachments.length) return false; // stickers, embeds-only, etc.
     const entry = {
       atMs: msg.createdTimestamp - this.startedAt,
@@ -538,7 +546,53 @@ export class RecordingSession {
       attachments,
     };
     this.#addChat(entry);
+    posted.forEach((a, n) => {
+      if (shouldSave(a, this.#cfg.attachmentMaxBytes)) this.#saveAttachment(entry, attachments[n]);
+    });
     return true;
+  }
+
+  /**
+   * Download a chat attachment into the session folder, in the background.
+   * Once saved the entry gets `path` and `bytes` (so the transcript, written
+   * later, inlines it) and live.md gets the content as a paragraph of its
+   * own: the chat line went out as the message arrived, and live.md is only
+   * ever appended to, so the content refers back to the message's time
+   * rather than sitting under the line. A failed download keeps the entry
+   * as a link and says why in the log; it never touches the recording.
+   */
+  #saveAttachment(entry, attachment) {
+    const job = saveAttachment({
+      dir: this.dir,
+      messageId: entry.messageId,
+      attachment,
+      maxBytes: this.#cfg.attachmentMaxBytes,
+      fetch: this.#fetch,
+    })
+      .then(({ path, bytes, content }) => {
+        attachment.path = path;
+        attachment.bytes = bytes;
+        this.#live(liveAttachment(entry, attachment, content, { maxLines: this.#cfg.attachmentLiveLines }));
+      })
+      .catch((err) => console.error(`[session] saving attachment ${attachment.name} (message ${entry.messageId}) failed, keeping the link:`, err.message))
+      .finally(() => this.#downloads.delete(job));
+    this.#downloads.add(job);
+  }
+
+  /** The content of every saved chat attachment, by path, for the transcript. */
+  async #attachmentContents(chat) {
+    const contents = new Map();
+    for (const m of chat) {
+      for (const a of m.attachments ?? []) {
+        if (!a.path) continue;
+        try {
+          contents.set(a.path, await readFile(join(this.dir, a.path), 'utf8'));
+        } catch (err) {
+          console.error(`[session] reading saved attachment ${a.path} failed, leaving the link:`, err.message);
+        }
+      }
+    }
+    return contents;
   }
 
   /**
@@ -671,12 +725,13 @@ export class RecordingSession {
 
     this.#phase = 'writing';
     await this.#chatWrites;
+    await Promise.allSettled([...this.#downloads]); // a file posted just before the stop
     this.#live('_Live notes end here. transcript.md has the finished transcript._\n');
     await this.#liveWrites;
     const meta = this.meta;
     const lines = buildLines(this.#entries);
     const chat = [...this.#chat].sort((a, b) => a.atMs - b.atMs);
-    const md = toMarkdown(meta, lines, chat);
+    const md = toMarkdown(meta, lines, chat, await this.#attachmentContents(chat));
     await writeFile(join(this.dir, 'transcript.md'), md);
     await writeFile(join(this.dir, 'transcript.srt'), toSrt(lines));
     await writeFile(join(this.dir, 'transcript.json'), toJson(meta, lines, this.#clips, chat));
@@ -738,6 +793,7 @@ export class RecordingSession {
   /** Resolves when no transcription is in flight and chat is on disk. */
   async settled() {
     while (this.#jobs.size) await Promise.allSettled([...this.#jobs]);
+    await Promise.allSettled([...this.#downloads]);
     await this.#chatWrites;
   }
 
@@ -797,6 +853,7 @@ export class RecordingSession {
     const byFile = new Map((await readJsonl(join(s.dir, 'events.jsonl'))).map((e) => [e.file, e]));
     s.#entries = [...byFile.values()];
     s.#chat = await readJsonl(join(s.dir, 'chat.jsonl'));
+    await s.#recoverAttachments();
     s.#done = new Set([...state.done, ...byFile.keys()]);
     for (const c of s.#clips) {
       const transcribe = c.durationMs >= s.#cfg.minClipMs;
@@ -807,6 +864,33 @@ export class RecordingSession {
     }
     await rm(join(s.dir, RESUME_FILE), { force: true });
     return s;
+  }
+
+  /**
+   * chat.jsonl is written as a message arrives, before its attachments are
+   * downloaded, so after a restart no entry says which were saved. The
+   * saved file's path is fixed by the message id and name, so an attachment
+   * whose file is in the folder is adopted from there; a text attachment
+   * with no file (the bot went down mid-download, or before it started) is
+   * retried once, in the background, since Discord's link usually still
+   * works for a day. A retry that fails leaves the link, like a first try.
+   * An inbox post's file (the body sent as an attachment) is skipped: its
+   * whole body is already the entry's text.
+   */
+  async #recoverAttachments() {
+    for (const entry of this.#chat) {
+      if (entry.post) continue;
+      for (const a of entry.attachments ?? []) {
+        if (a.path || !shouldSave(a, this.#cfg.attachmentMaxBytes)) continue;
+        const path = attachmentPath(entry.messageId, a.name);
+        try {
+          a.bytes = (await stat(join(this.dir, path))).size;
+          a.path = path;
+        } catch {
+          this.#saveAttachment(entry, a);
+        }
+      }
+    }
   }
 
   /** Whether the session had been stopped, and was finishing, when it was suspended. */
