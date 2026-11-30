@@ -3,7 +3,7 @@
 # .dotfiles and import it from `containers/services/default.nix`.
 #
 # The image comes from the `scribbydascribe` flake input (a
-# `dockerTools.buildLayeredImage` tarball tagged `scribbydascribe:latest`), the same
+# `dockerTools.buildLayeredImage` tarball tagged with the package.json version), the same
 # way avec-moi-app.nix does it.
 #
 # Before the first switch:
@@ -39,7 +39,7 @@ in
 
   virtualisation.oci-containers.containers.scribbydascribe = {
     inherit imageFile;
-    image = "scribbydascribe:latest";
+    image = "${imageFile.imageName}:${imageFile.imageTag}";
     autoStart = true;
     environmentFiles = [ config.sops.secrets.scribbydascribe-env.path ];
     environment = {
