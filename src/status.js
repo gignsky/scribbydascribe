@@ -6,7 +6,7 @@ import { clock } from './output.js';
 export const HELP = [
   '**scribbydascribe** records this server\'s voice calls and writes a transcript labelled by speaker.',
   '',
-  '`/scribe start`: join your voice channel and start recording, along with messages posted in this server\'s text channels. Everyone in the call is told.',
+  '`/scribe start`: join your voice channel and start recording, along with messages posted in this server\'s text channels. Scribby says so to the call, and greets anyone who joins later.',
   '`/scribe pause`: stop capturing but stay in the call. Nothing said or posted while paused is saved.',
   '`/scribe resume`: start capturing again after a pause.',
   '`/scribe stop`: end the recording. A progress message keeps count of the transcription backlog until the transcript is posted here.',
@@ -146,21 +146,6 @@ export function describeLast(last) {
 export function joinedRecording(oldState, newState, channelId) {
   if (newState.channelId !== channelId || oldState.channelId === channelId) return false;
   return !(newState.member?.user?.bot ?? true);
-}
-
-/**
- * The notice for someone who joins a call that is already being recorded,
- * so they hear it from the bot rather than relying on whoever started it.
- */
-export function joinNotice({ mention, channelName, recordChat, paused }) {
-  const what = recordChat
-    ? 'what is said here, and messages posted in this server\'s text channels, are being saved'
-    : 'what is said here is being saved';
-  const state = paused ? ' (paused right now, so nothing is being captured until someone runs `/scribe resume`)' : '';
-  return (
-    `🔴 ${mention}, **${channelName} is being recorded and transcribed**${state}: ${what}. ` +
-    `If you'd rather not be recorded, leave the call or ask for \`/scribe stop\`.`
-  );
 }
 
 /** Bot permissions the invite asks for: View Channels, Send Messages, Attach Files, Connect. */
