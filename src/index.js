@@ -45,6 +45,7 @@ import { greetedMark, greeting, joinLine, noticePlan, textDue } from './notice.j
 import {
   FORMATS,
   MAX_CHOICES,
+  attachmentContents,
   audioFiles,
   choiceFor,
   exportRows,
@@ -223,7 +224,7 @@ async function sendExport(i) {
   const chosen = (await listSessions(cfg.dataDir, i.guildId)).filter((s) => i.values.includes(s.key));
   if (format === 'audio') return sendAudio(i, chosen);
   const rows = format === 'md' ? null : exportRows(chosen);
-  const body = Buffer.from(format === 'md' ? renderMarkdown(chosen) : renderExport(rows, format));
+  const body = Buffer.from(format === 'md' ? renderMarkdown(chosen, await attachmentContents(cfg.dataDir, chosen)) : renderExport(rows, format));
   const name = `scribbydascribe-export_${new Date().toISOString().replace(/[:]/g, '-').replace(/\..+$/, '')}.${format}`;
   const lineCount = rows ? rows.length : chosen.reduce((n, s) => n + (s.lines?.length ?? 0) + (s.chat?.length ?? 0), 0);
   const summary = `${chosen.length} session(s), ${lineCount} line(s)`;
