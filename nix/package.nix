@@ -5,6 +5,7 @@
   nodejs_22,
   python3,
   ffmpeg-headless,
+  espeak-ng,
   makeWrapper,
   autoPatchelfHook,
   stdenv,
@@ -75,7 +76,8 @@ buildNpmPackage {
     makeWrapper ${nodejs_22}/bin/node $out/bin/scribbydascribe \
       --add-flags $out/lib/scribbydascribe/src/index.js \
       --set-default SCRIBBYDASCRIBE_PYTHON ${python}/bin/python3 \
-      --set-default SCRIBBYDASCRIBE_FFMPEG ${ffmpeg-headless}/bin/ffmpeg
+      --set-default SCRIBBYDASCRIBE_FFMPEG ${ffmpeg-headless}/bin/ffmpeg \
+      --set-default SCRIBBYDASCRIBE_ESPEAK ${espeak-ng}/bin/espeak-ng
     # scribby-live: the same program without Discord, for a local microphone.
     # It records through parecord or pw-record from the host's PATH.
     makeWrapper ${nodejs_22}/bin/node $out/bin/scribby-live \
