@@ -61,6 +61,12 @@ master                 <- stable, the release spacedock deploys; advanced only b
 - Graduating and promoting are Gig's calls unless he says otherwise. Finish a roll by getting `rf verify` green and say so.
 - Every roll adds its entry to `CHANGELOG.md`, under the current `X.Y.Z (unreleased)` section, newest roll first: `### Roll N: title`, a `Branch \`roll/N-...\`, tip \`<commit>\`.` line, a short paragraph of what changed, `**Config:**` (the env vars it adds, or `none`), and a `**How to test**` numbered list of concrete steps for Gig in Discord (what to do, what he should see, where to look on spacedock when it is a file). The entry is written from the code and the README, not from memory; `test/changelog.test.js` checks the file parses and every entry has steps. `/scribe changelog` reads the file at startup, so the entry is part of the build it describes.
 
+## Versioning
+
+`package.json` is the single source of truth. `nix/package.nix` reads it, and `nix/image.nix` tags the OCI image with it (`scribbydascribe:<version>`), so `podman ps` on spacedock shows which build is running. Never hardcode a version or a `latest` tag anywhere else; `.dotfiles` reads the tag from `imageFile.imageTag`.
+
+Releases go through roll-flow (`.roll-flow.toml`): `rf` bumps `package.json` natively, `version_gate` fails a verify/promote on an unbumped version, and `rf promote` tags the release. The graduate and promote gates run `scripts/check-changelog.sh`, which fails unless `CHANGELOG.md` has a `## X.Y.Z` heading for the `package.json` version (`-roll<N>`/`-dev` suffixes ignored), so every version bump ships with its changelog entry. When you bump `package.json`, bump the two version lines at the top of `package-lock.json` to match (`npm version --no-git-tag-version <v>` does both).
+
 ## Rules
 
 - `@discordjs/voice` must stay ≥ 0.19.2 and keep `@snazzah/davey`, or audio receive breaks under Discord's DAVE end-to-end encryption.
