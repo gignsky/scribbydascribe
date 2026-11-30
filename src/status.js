@@ -129,12 +129,14 @@ export function finishedLine(r) {
  * recording ended, so "Not recording" is not mistaken for "lost".
  * @param {{ channelName: string, finishedAt: number, lines: number, posted: boolean, postedIn?: string } | undefined} last
  */
-export function describeLast(last) {
-  if (!last) return 'Not recording.';
+export function describeLast(last, swept = 0) {
+  const note = swept > 0 ? ` ${swept} recording(s) from before the restart ${swept === 1 ? 'was' : 'were'} closed when the bot started.` : '';
+  if (!last) return `Not recording.${note}`;
   const when = `<t:${Math.floor(last.finishedAt / 1000)}:R>`;
   return (
     `Not recording. The last recording, of **${last.channelName}**, finished ${when} with ${last.lines} line(s)` +
-    (last.posted ? `; its transcript was posted${last.postedIn ? ` in ${last.postedIn}` : ''}.` : ', but its transcript could not be posted. It is saved on the host.')
+    (last.posted ? `; its transcript was posted${last.postedIn ? ` in ${last.postedIn}` : ''}.` : ', but its transcript could not be posted. It is saved on the host.') +
+    note
   );
 }
 
@@ -148,8 +150,8 @@ export function joinedRecording(oldState, newState, channelId) {
   return !(newState.member?.user?.bot ?? true);
 }
 
-/** Bot permissions the invite asks for: View Channels, Send Messages, Attach Files, Connect. */
-export const INVITE_PERMISSIONS = '1084416';
+/** Bot permissions the invite asks for: View Channels, Send Messages, Attach Files, Connect, Change Nickname. */
+export const INVITE_PERMISSIONS = '68193280';
 
 /** The guild-install invite URL for an application. */
 export function inviteUrl(applicationId) {
@@ -166,6 +168,16 @@ export function ownerOf(application) {
 /** The owner hears about every recording except the ones they start. */
 export function shouldAlertOwner({ notify, ownerId, starterId }) {
   return Boolean(notify && ownerId && starterId !== ownerId);
+}
+
+/**
+ * The DM the owner gets when someone else's recording ends, so they know
+ * whether the bot can be taken down for an update. `running` is how many
+ * other recordings the bot still has going (live, or finishing a transcript).
+ */
+export function ownerDone({ guildName, channelName, durationMs, reason, running }) {
+  const rest = running > 0 ? `${running} recording(s) still running.` : 'Scribby is idle, safe to update.';
+  return `⏹️ The recording of **${channelName}** in **${guildName}** ended after ${clock(durationMs)} (${reason}). ${rest}`;
 }
 
 /** The DM the owner gets when someone else starts a recording. */

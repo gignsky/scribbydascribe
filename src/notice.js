@@ -34,6 +34,25 @@ export const JOIN_TEXT_COOLDOWN_MS = 5 * 60_000;
 /** The events a notice can be for. */
 export const EVENTS = ['start', 'join', 'resume'];
 
+/** The start notice's sentence about live notes: who can read along, and that they can. */
+export const LIVE_NOTES_LINE = 'Live notes are on: the Ready Room, and Claude through it, can read this call as it goes.';
+
+/**
+ * The one text notice `/scribe start` posts, in the channel it was run in.
+ * @param {{ channelName: string, starter: string, recordChat: boolean, liveNotes: boolean }} o
+ *   starter is how the person is named in the notice (a mention, usually)
+ */
+export function startNotice({ channelName, starter, recordChat, liveNotes }) {
+  return (
+    `🔴 **Recording and transcribing ${channelName}**, started by ${starter}. ` +
+    (recordChat
+      ? `Everything said in the channel, and every message posted in this server's text channels, is being saved. `
+      : `Everything said in the channel is being saved. `) +
+    (liveNotes ? `${LIVE_NOTES_LINE} ` : '') +
+    'Use `/scribe stop` to end it.'
+  );
+}
+
 /**
  * What to do for an event: whether to say the greeting over the call, and
  * whether the event wants a text line beyond the start notice. For 'join',
