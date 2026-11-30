@@ -198,7 +198,7 @@ The rest of this README is for whoever hosts the bot.
 
 ### Deploying on spacedock
 
-1. Push to the `master` branch of `github:gignsky/scribbydascribe`. `master` is the release branch that spacedock deploys.
+1. Release to the `master` branch of `github:gignsky/scribbydascribe`. `master` is the release branch that spacedock deploys, and it only moves through [roll-flow](https://github.com/gignsky/roll-flow): work on a `roll/` branch (`rf create <slug>`), `rf graduate` it into `rolling`, then `rf promote` `rolling` into `master`. The gates in `.roll-flow.toml` run the tests and build the image first.
 2. Add the secret with `just sops`, as a key `scribbydascribe-env` whose value is an env file:
    ```
    DISCORD_TOKEN=...
