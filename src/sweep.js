@@ -11,15 +11,41 @@
 // nothing is transcribed (the clips the worker never reached stay clips),
 // and nothing is posted to Discord.
 
-import { appendFile, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { SAMPLES_PER_MS } from './audio.js';
+import { FAILED_DIR, INBOX_DIR, Inbox } from './inbox.js';
 import { LIVE_FILE, liveMark } from './livenotes.js';
 import { buildLines, clock, toJson, toMarkdown, toSrt } from './output.js';
 import { RESUME_FILE, readJsonl } from './session.js';
 
 export const CLOSED_BY = 'startup sweep';
 export const CLOSING_NOTE = 'Recording ended: the bot was restarted without a chance to finish.';
+/** The `.error` beside a post still waiting in a crashed session's inbox. */
+export const POST_ABANDONED = 'the bot was restarted without a chance to finish the recording, so this was never posted';
+
+/**
+ * A crashed session's inbox: nothing will read it again, so whatever is
+ * still waiting goes under failed/ the way a stop files it, and a
+ * `.sending` leftover likewise (it may already be in Discord). Nothing is
+ * posted. Returns how many were filed, or null when there is no inbox.
+ */
+async function abandonInbox(dir, log) {
+  const inboxDir = join(dir, INBOX_DIR);
+  if (!(await stat(inboxDir).catch(() => null))?.isDirectory()) return null;
+  await mkdir(join(inboxDir, FAILED_DIR), { recursive: true });
+  const inbox = new Inbox({
+    dir: inboxDir,
+    pollMs: 0,
+    post: async () => {
+      throw new Error('a closed session posts nothing');
+    },
+    log: (m) => log(`[sweep] inbox: ${m}`),
+  });
+  const before = (await readdir(inboxDir)).filter((n) => n.endsWith('.md') || n.endsWith('.md.sending')).length;
+  await inbox.abandon(POST_ABANDONED);
+  return before;
+}
 
 /**
  * Whether session.json describes a recording still open: `live` while the
@@ -100,7 +126,7 @@ async function buildTranscript(dir, meta) {
  * the caller.
  * @returns {Promise<{ dir, guildId, channelName, endMs, from, transcript }>}
  */
-export async function closeStale(dir, meta, { now = Date.now() } = {}) {
+export async function closeStale(dir, meta, { now = Date.now(), log = console.log } = {}) {
   const { endMs, from } = await endedAt(dir, meta);
   const durationMs = endMs - meta.startedAtMs;
   const pauses = (meta.pauses ?? []).map((p) => ({ ...p }));
@@ -117,6 +143,10 @@ export async function closeStale(dir, meta, { now = Date.now() } = {}) {
     closedAt: new Date(now).toISOString(),
     endedFrom: from,
   };
+  // `inbox` means posts are taken (README, "Posting into a call"); they are not.
+  delete closed.inbox;
+  const abandoned = await abandonInbox(dir, log);
+  if (abandoned != null) closed.abandonedPosts = abandoned;
 
   // The last note in live.md, where a reader following along would look.
   const live = join(dir, LIVE_FILE);
@@ -126,7 +156,7 @@ export async function closeStale(dir, meta, { now = Date.now() } = {}) {
   closed.transcript = hasTranscript ? 'already on disk' : await buildTranscript(dir, closed);
 
   await writeFile(join(dir, 'session.json'), JSON.stringify(closed, null, 2) + '\n');
-  return { dir, guildId: meta.guildId, channelName: meta.channelName, endMs, from, transcript: closed.transcript };
+  return { dir, guildId: meta.guildId, channelName: meta.channelName, endMs, from, transcript: closed.transcript, abandonedPosts: abandoned };
 }
 
 /**
@@ -160,9 +190,10 @@ export async function sweepStale(dataDir, { active = [], now = Date.now(), log =
     }
     if (!meta || typeof meta.startedAtMs !== 'number' || !isOpen(meta)) continue;
     try {
-      const r = await closeStale(dir, meta, { now });
+      const r = await closeStale(dir, meta, { now, log });
       closed.push(r);
-      log(`[sweep] closed ${name}: live until ${clock(r.endMs - meta.startedAtMs)} in (from ${r.from}); transcript ${r.transcript}`);
+      const posts = r.abandonedPosts ? `; ${r.abandonedPosts} waiting post(s) filed under inbox/failed/` : '';
+      log(`[sweep] closed ${name}: live until ${clock(r.endMs - meta.startedAtMs)} in (from ${r.from}); transcript ${r.transcript}${posts}`);
     } catch (err) {
       log(`[sweep] could not close ${name}: ${err.message}`);
     }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CLOSED_BY, CLOSING_NOTE, isOpen, lastStampMs, sweepStale } from '../src/sweep.js';
+import { CLOSED_BY, CLOSING_NOTE, POST_ABANDONED, isOpen, lastStampMs, sweepStale } from '../src/sweep.js';
 import { toWav } from '../src/audio.js';
 import { RESUME_FILE } from '../src/session.js';
 
@@ -24,6 +24,7 @@ function meta(name, extra = {}) {
     speakers: { a: 'Gig' },
     live: true,
     liveNotes: 'live.md',
+    inbox: 'inbox',
     ...extra,
   };
 }
@@ -46,6 +47,11 @@ function dataDir() {
     'chat.jsonl': JSON.stringify({ atMs: 100_000, messageId: '1', channelId: 'c', channel: 'general', authorId: 'b', author: 'Ferren', bot: false, text: 'hi', attachments: [] }) + '\n',
     'clips/000072000_a.wav': toWav(Buffer.alloc(48 * 2 * 2000)), // 2 s of mono s16le at 48 kHz
   });
+  // Posts the crash left in the inbox: one waiting, one half sent.
+  mkdirSync(join(stale, 'inbox', 'posted'), { recursive: true });
+  writeFileSync(join(stale, 'inbox', '20261121T2300_note.md'), 'never went out\n');
+  writeFileSync(join(stale, 'inbox', '20261121T2250_half.md.sending'), 'maybe went out\n');
+  writeFileSync(join(stale, 'inbox', 'posted', '20261121T2240_done.md'), 'went out\n');
   const suspended = folder('2026-11-22T10-00-00_Suspended', meta('Suspended'), { [RESUME_FILE]: '{}\n', 'live.md': '**[00:00:10] Gig:** x\n\n' });
   const ended = folder('2026-11-23T10-00-00_Ended', meta('Ended', { live: false, stoppedAt: '2026-11-23T11:00:00.000Z', reason: 'stopped' }), {
     'transcript.md': '# done\n',
@@ -83,6 +89,16 @@ test('only the folder a crash left open is closed; suspended, ended and current 
   assert.equal(m.endedFrom, 'live.md');
   assert.equal(m.channelName, 'General', 'the rest of the meta is kept');
   assert.match(m.transcript, /^built by the startup sweep/);
+  assert.equal('inbox' in m, false, 'posts are not taken any more');
+  assert.equal(m.abandonedPosts, 2);
+  assert.match(lines[0], /2 waiting post\(s\) filed under inbox\/failed\//);
+  const failed = join(stale, 'inbox', 'failed');
+  assert.equal(read(join(failed, '20261121T2300_note.md')), 'never went out\n');
+  assert.equal(read(join(failed, '20261121T2300_note.md.error')), `${POST_ABANDONED}\n`);
+  assert.equal(read(join(failed, '20261121T2250_half.md')), 'maybe went out\n');
+  assert.match(read(join(failed, '20261121T2250_half.md.error')), /may already be in Discord/);
+  assert.equal(existsSync(join(stale, 'inbox', '20261121T2300_note.md')), false);
+  assert.equal(read(join(stale, 'inbox', 'posted', '20261121T2240_done.md')), 'went out\n', 'posted ones are not looked at');
 
   const live = read(join(stale, 'live.md'));
   assert.ok(live.endsWith(`_[00:05:30] ${CLOSING_NOTE}_\n\n`), live);
@@ -127,6 +143,8 @@ test('a folder with nothing transcribed is closed by its files\' age, and says t
   assert.equal(after.closedBy, CLOSED_BY);
   assert.ok(Date.parse(after.stoppedAt) >= STARTED);
   assert.match(after.transcript, /^not built/);
+  assert.equal('abandonedPosts' in after, false, 'no inbox, nothing to say about one');
+  assert.equal(existsSync(join(d, 'inbox')), false, 'no inbox is started now');
   assert.equal(existsSync(join(d, 'transcript.md')), false);
   assert.equal(existsSync(join(d, 'live.md')), false, 'no live notes were kept, none are started now');
 });
