@@ -57,6 +57,12 @@ export class Transcriber extends EventEmitter {
         WHISPER_LANGUAGE: c.whisperLanguage,
         WHISPER_TASK: c.whisperTask ?? 'transcribe',
         WHISPER_THREADS: String(c.whisperThreads),
+        // The hallucination sieve's thresholds (see worker/segment_filter.py);
+        // empty means the worker's own default.
+        WHISPER_MAX_NO_SPEECH: c.whisperMaxNoSpeech == null ? '' : String(c.whisperMaxNoSpeech),
+        WHISPER_MIN_LOGPROB: c.whisperMinLogprob == null ? '' : String(c.whisperMinLogprob),
+        WHISPER_MIN_PHRASE_MS: c.whisperMinPhraseMs == null ? '' : String(c.whisperMinPhraseMs),
+        WHISPER_LOG_LEVEL: c.whisperLogLevel ?? '',
       },
     });
 
@@ -107,18 +113,23 @@ export class Transcriber extends EventEmitter {
   /**
    * @param {string} wavPath
    * @param {number} [audioMs] the clip's length, to measure throughput
-   * @param {{embed?: boolean}} [opts] embed: true also asks for a voice
-   *   embedding, for /scribe transpose to tell apart a shared mic's speakers
+   * @param {{embed?: boolean, vocabulary?: {prompt: string, hotwords: string} | null}} [opts]
+   *   embed: true also asks for a voice embedding, for /scribe transpose to
+   *   tell apart a shared mic's speakers. vocabulary: the house vocabulary
+   *   (src/vocabulary.js) Whisper is primed with for this clip.
    * @returns {Promise<{segments: {start:number,end:number,text:string}[], language?: string, embedding?: number[]}>}
    */
-  transcribe(wavPath, audioMs = 0, { embed = false } = {}) {
+  transcribe(wavPath, audioMs = 0, { embed = false, vocabulary = null } = {}) {
     if (!this.#proc || this.#proc.exitCode !== null) {
       return Promise.reject(new Error('transcription worker is not running'));
     }
     const id = this.#nextId++;
+    const job = { id, path: wavPath, embed };
+    if (audioMs > 0) job.durationMs = audioMs;
+    if (vocabulary) job.vocabulary = vocabulary;
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject, audioMs, sentAt: Date.now() });
-      this.#proc.stdin.write(JSON.stringify({ id, path: wavPath, embed }) + '\n');
+      this.#proc.stdin.write(JSON.stringify(job) + '\n');
     });
   }
 
