@@ -8,11 +8,13 @@
 //   /scribe status  what is being recorded, or how far a stopped one has got
 //   /scribe export  combine chosen sessions' transcripts into one file, or get their audio
 //   /scribe transpose  split one Discord user's shared mic into named party members
+//   /scribe changelog  what changed in this build, and how to test it; one roll in full; or the file
 //   /scribe help    list the commands
 //   /roll           roll dice, e.g. `/roll 2d20kh1+5`; kept in any recording
 
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -32,7 +34,7 @@ import { isRecordingNick, restoreNick, wearRecordingNick } from './nickname.js';
 import { Transcriber } from './transcriber.js';
 import { clock } from './output.js';
 import {
-  HELP,
+  helpText,
   describe,
   describeLast,
   finishedLine,
@@ -44,6 +46,19 @@ import {
   shouldAlertOwner,
 } from './status.js';
 import { roll } from './dice.js';
+import {
+  CHANGELOG_FILE,
+  NO_CHANGELOG,
+  findEntry,
+  loadChangelog,
+  loadVersion,
+  noSuchRoll,
+  renderEntry,
+  rollNumber,
+  splitMessage,
+  summary,
+  versionLine,
+} from './changelog.js';
 import { greetedMark, greeting, joinLine, noticePlan, startNotice, textDue } from './notice.js';
 import {
   FORMATS,
@@ -63,6 +78,13 @@ import { applyTranspose } from './retranspose.js';
 
 const cfg = loadConfig();
 await mkdir(cfg.dataDir, { recursive: true });
+
+// The build identifies itself: the version from package.json, in the log,
+// under /scribe status and /scribe help, and at the top of /scribe changelog.
+// CHANGELOG.md ships with the build; a build without it still runs.
+const version = await loadVersion();
+const changelog = await loadChangelog();
+if (!changelog) console.warn(`[bot] ${NO_CHANGELOG}: CHANGELOG.md is not beside package.json`);
 
 const transcriber = new Transcriber(cfg);
 transcriber.start();
@@ -178,6 +200,12 @@ const command = new SlashCommandBuilder()
           .setName('names')
           .setDescription(`Comma-separated party member names, e.g. "Alice, Bob" (blank stops splitting them)`),
       ),
+  )
+  .addSubcommand((s) =>
+    s
+      .setName('changelog')
+      .setDescription('What changed in this build and how to test it')
+      .addStringOption((o) => o.setName('roll').setDescription('A roll number for its full entry with test steps, or "all" for the whole file').setMaxLength(40)),
   )
   .addSubcommand((s) => s.setName('help').setDescription('List the /scribe commands'));
 
@@ -340,6 +368,33 @@ async function sendAudio(i, chosen) {
   });
 }
 
+/**
+ * /scribe changelog: the running version and the newest version's entries;
+ * with a roll number, that entry in full, split into as many ephemeral
+ * messages as it takes; with "all", CHANGELOG.md itself. Only the asker sees
+ * any of it.
+ */
+async function showChangelog(i) {
+  const flags = MessageFlags.Ephemeral;
+  const quiet = { parse: [] };
+  if (!changelog) return i.reply({ content: `${versionLine(version)}\n${NO_CHANGELOG[0].toUpperCase()}${NO_CHANGELOG.slice(1)}.`, flags });
+  const arg = i.options.getString('roll')?.trim();
+  if (!arg) return i.reply({ content: summary(changelog, version), flags, allowedMentions: quiet });
+  if (/^all$/i.test(arg)) {
+    return i.reply({
+      content: `The whole changelog, as shipped in this build.\n${versionLine(version)}`,
+      files: [new AttachmentBuilder(fileURLToPath(CHANGELOG_FILE), { name: 'CHANGELOG.md' })],
+      flags,
+    });
+  }
+  const n = rollNumber(arg);
+  const entry = n === null ? null : findEntry(changelog, n);
+  if (!entry) return i.reply({ content: noSuchRoll(changelog, arg), flags, allowedMentions: quiet });
+  const [first, ...rest] = splitMessage(renderEntry(entry));
+  await i.reply({ content: first, flags, allowedMentions: quiet });
+  for (const piece of rest) await i.followUp({ content: piece, flags, allowedMentions: quiet });
+}
+
 /** /roll: roll in public, and into this server's recording if there is one. */
 async function rollDice(i) {
   const expr = i.options.getString('dice') ?? 'd20';
@@ -367,7 +422,7 @@ async function rollDice(i) {
 }
 
 async function onReady(c) {
-  console.log(`[bot] logged in as ${c.user.tag}${recordChat ? '; recording text chat too' : ''}`);
+  console.log(`[bot] scribbydascribe ${version ?? 'unknown version'} logged in as ${c.user.tag}${recordChat ? '; recording text chat too' : ''}`);
   if (cfg.guildId) {
     const guild = await c.guilds.fetch(cfg.guildId);
     await guild.commands.set(commands);
@@ -697,9 +752,10 @@ async function onInteraction(i) {
 
   if (sub === 'export') return offerExport(i);
   if (sub === 'transpose') return transposeUser(i);
+  if (sub === 'changelog') return showChangelog(i);
 
   if (sub === 'help') {
-    return i.reply({ content: HELP, flags: MessageFlags.Ephemeral });
+    return i.reply({ content: helpText(version), flags: MessageFlags.Ephemeral });
   }
 
   if (sub === 'status') {
@@ -707,7 +763,7 @@ async function onInteraction(i) {
     const now = Date.now();
     const here = [current, ...[...finishing.keys()].filter((s) => s.guild.id === i.guildId)].filter(Boolean);
     const content = here.length ? here.map((s) => describe(s.snapshot, now)).join('\n\n') : describeLast(lastFinished.get(i.guildId), swept.get(i.guildId));
-    return i.reply({ content, flags: MessageFlags.Ephemeral });
+    return i.reply({ content: `${content}\n${versionLine(version)}`, flags: MessageFlags.Ephemeral });
   }
 
   // Recordings are being suspended or finished; changing them now would race that.

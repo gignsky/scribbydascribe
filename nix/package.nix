@@ -27,6 +27,7 @@ buildNpmPackage {
     fileset = lib.fileset.unions [
       ../package.json
       ../package-lock.json
+      ../CHANGELOG.md
       ../src
       ../worker
       ../test
@@ -66,14 +67,16 @@ buildNpmPackage {
   checkPhase = ''
     runHook preCheck
     export SCRIBBYDASCRIBE_SKIP_E2E=1
-    node --test test/*.test.js
+    # A test that hangs (it has happened in this sandbox) fails by name after 5 min and the runner still exits.
+    node --test --test-timeout=300000 --test-force-exit test/*.test.js
     runHook postCheck
   '';
 
   installPhase = ''
     runHook preInstall
     mkdir -p $out/lib/scribbydascribe $out/bin
-    cp -r package.json src worker node_modules $out/lib/scribbydascribe/
+    # CHANGELOG.md goes along: /scribe changelog reads it from beside package.json.
+    cp -r package.json CHANGELOG.md src worker node_modules $out/lib/scribbydascribe/
     makeWrapper ${nodejs_22}/bin/node $out/bin/scribbydascribe \
       --add-flags $out/lib/scribbydascribe/src/index.js \
       --set-default SCRIBBYDASCRIBE_PYTHON ${python}/bin/python3 \

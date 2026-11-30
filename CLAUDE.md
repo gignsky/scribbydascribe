@@ -6,9 +6,10 @@ A Discord bot that records voice calls and writes per-speaker, timestamped trans
 
 | Path | Role |
 |---|---|
-| `src/index.js` | discord.js client, the `/scribe` commands (start, pause, resume, stop, status, export, help) and `/roll`, auto-stop, and shutdown: recordings are suspended on a stop and resumed on the next start |
+| `src/index.js` | discord.js client, the `/scribe` commands (start, pause, resume, stop, status, export, changelog, help) and `/roll`, auto-stop, and shutdown: recordings are suspended on a stop and resumed on the next start |
 | `src/intents.js` | which gateway intents to ask for, and the Message Content grant check that keeps a refusal from being fatal |
 | `src/dice.js` | dice notation for `/roll`: parse, roll, and show the working |
+| `src/changelog.js` | `CHANGELOG.md` parsed into versions and roll entries, and rendered for `/scribe changelog` (the summary, one entry in full, messages split under Discord's limit), as pure functions; plus the two soft-failing loaders for the file and the version in `package.json` |
 | `src/status.js` | the help text, the `/scribe status` wording, and whether a voice-state change is someone joining the recorded call, as pure functions |
 | `src/notice.js` | the recording-notice policy as pure functions: what is spoken and what is posted on start, join and resume (`SCRIBBYDASCRIBE_JOIN_NOTICE`), the greeting phrase, the rate-limited join line and the `live.md` note |
 | `src/tts.js` | Scribby's voice: espeak-ng -> ffmpeg -> PCM, and `Announcer`, which plays phrases one at a time through an `@discordjs/voice` AudioPlayer and never throws |
@@ -26,6 +27,7 @@ A Discord bot that records voice calls and writes per-speaker, timestamped trans
 | `src/output.js` | transcript md/srt/json and ffmpeg-built aligned speaker tracks |
 | `worker/transcribe.py` | long-lived faster-whisper process; `worker/segment_filter.py` is its drop rule for hallucinated segments, a pure function with its own unittest run by `test/worker.test.js` |
 | `nix/package.nix`, `nix/image.nix`, `flake.nix` | the program, the image (`packages.default`) and the dev shell |
+| `CHANGELOG.md` | what each roll changed, its config, and how to test it from Discord; shipped in the build and read by `/scribe changelog` (see Workflow below) |
 | `.roll-flow.toml` | the roll-flow declaration: branches, gates, versioning (see Workflow below) |
 | `deploy/scribbydascribe.nix` | reference copy of the spacedock service payload; the live copy is in `.dotfiles/containers/services/` |
 
@@ -57,6 +59,7 @@ master                 <- stable, the release spacedock deploys; advanced only b
 - `rf verify` runs the gates for the current branch. `rf graduate` merges a roll into `rolling` (gates: flake check, `npm ci`, unit tests, `nix build .#scribbydascribe`); `rf promote` merges `rolling` into `master` (adds the Whisper round trip and the OCI image build). Do not pass `--force` unless Gig asks, and give a real `--reason` when he does.
 - The version lives in `package.json` and rf owns it: `rf create` marks it `X.Y.Z-roll<N>`, graduate and promote resolve it, and `nix/package.nix` reads it from there. Do not hand-edit it to a `-roll` or `-dev` value. A promotion needs `package.json` ahead of `master`; `rf promote` offers the bump.
 - Graduating and promoting are Gig's calls unless he says otherwise. Finish a roll by getting `rf verify` green and say so.
+- Every roll adds its entry to `CHANGELOG.md`, under the current `X.Y.Z (unreleased)` section, newest roll first: `### Roll N: title`, a `Branch \`roll/N-...\`, tip \`<commit>\`.` line, a short paragraph of what changed, `**Config:**` (the env vars it adds, or `none`), and a `**How to test**` numbered list of concrete steps for Gig in Discord (what to do, what he should see, where to look on spacedock when it is a file). The entry is written from the code and the README, not from memory; `test/changelog.test.js` checks the file parses and every entry has steps. `/scribe changelog` reads the file at startup, so the entry is part of the build it describes.
 
 ## Rules
 
