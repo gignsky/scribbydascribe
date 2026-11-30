@@ -52,6 +52,27 @@ in
       WHISPER_DEVICE = "cpu";
       WHISPER_COMPUTE_TYPE = "int8";
       WHISPER_LANGUAGE = "en";
+      # House vocabulary: Whisper is primed, per clip, with the names of the
+      # people in the call and a glossary of the server's own words (a bot
+      # called Scribby, a campaign called Column & Coin), so it spells them
+      # the house way. The glossary is a file on the host, one term per line
+      # with `#` comments, read at the start of each recording:
+      #   /var/lib/scribbydascribe/sessions/glossary/<server id>.md   one server
+      #   /var/lib/scribbydascribe/sessions/glossary/default.md       any server without its own
+      # (the README has an example). Words for every server can also go here:
+      # SCRIBBYDASCRIBE_GLOSSARY = "Scribby, Ready Room";
+      #
+      # The hallucination sieve. A segment is dropped when Whisper's own
+      # no_speech_prob is above WHISPER_MAX_NO_SPEECH (0.6), or when its text
+      # is a stock Whisper invention ("Thank you.", "You", "Mm-hmm", subtitle
+      # credits) and either its avg_logprob is under WHISPER_MIN_LOGPROB
+      # (-1.0) or the clip is shorter than WHISPER_MIN_PHRASE_MS (1500). Each
+      # drop is logged with its numbers at debug level, so to tune these from
+      # `journalctl -u podman-scribbydascribe`, turn that on first:
+      # WHISPER_LOG_LEVEL = "debug";
+      # WHISPER_MAX_NO_SPEECH = "0.6";
+      # WHISPER_MIN_LOGPROB = "-1.0";
+      # WHISPER_MIN_PHRASE_MS = "1500";
       # How the call is told it is being recorded. The default, "speak", has
       # Scribby greet the call out loud (espeak-ng, in the image) on start
       # and once per joiner, with one text notice where /scribe start was
