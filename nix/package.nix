@@ -27,6 +27,7 @@ buildNpmPackage {
     fileset = lib.fileset.unions [
       ../package.json
       ../package-lock.json
+      ../CHANGELOG.md
       ../src
       ../worker
       ../test
@@ -73,7 +74,8 @@ buildNpmPackage {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/lib/scribbydascribe $out/bin
-    cp -r package.json src worker node_modules $out/lib/scribbydascribe/
+    # CHANGELOG.md goes along: /scribe changelog reads it from beside package.json.
+    cp -r package.json CHANGELOG.md src worker node_modules $out/lib/scribbydascribe/
     makeWrapper ${nodejs_22}/bin/node $out/bin/scribbydascribe \
       --add-flags $out/lib/scribbydascribe/src/index.js \
       --set-default SCRIBBYDASCRIBE_PYTHON ${python}/bin/python3 \

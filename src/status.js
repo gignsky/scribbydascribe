@@ -2,6 +2,7 @@
 // session snapshot (RecordingSession#snapshot), so they are easy to test.
 
 import { clock } from './output.js';
+import { versionLine } from './changelog.js';
 
 export const HELP = [
   '**scribbydascribe** records this server\'s voice calls and writes a transcript labelled by speaker.',
@@ -13,12 +14,18 @@ export const HELP = [
   '`/scribe status`: what is being recorded and whether transcription is keeping up, or how far along a stopped recording\'s transcript is, with a rough time left.',
   '`/scribe export`: pick past sessions and get their transcripts combined into one JSONL, CSV or Markdown file, or get their call audio.',
   '`/scribe transpose @user [names]`: split that account\'s shared mic into named party members, best-effort by voice (e.g. `Alice, Bob`). Leave names blank to stop splitting them. Offers to re-split a past recording of theirs too.',
+  '`/scribe changelog [roll]`: what changed in this build, one line per roll; give a roll number for its full entry with the steps to test it, or `all` for the whole changelog as a file.',
   '`/scribe help`: this message.',
   '`/roll [dice] [for]`: roll dice, like `d20`, `2d6+3`, `4d6kh3` (keep the highest 3) or `2d20kh1+5` (advantage). A roll made during a recording goes into its transcript.',
   '',
   'The bot also stops by itself two minutes after everyone has left the call.',
   'After a stop, the transcript is posted here as `transcript.md`.',
 ].join('\n');
+
+/** The help text, ending with the line that names the running build. */
+export function helpText(version) {
+  return `${HELP}\n${versionLine(version)}`;
+}
 
 /** A text progress bar, e.g. `▓▓▓▓▓▓░░░░ 60%`. */
 export function bar(done, total, width = 10) {
