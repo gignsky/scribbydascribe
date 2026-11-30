@@ -4,6 +4,10 @@ What changed in Scribby, newest version first. Every roll (a roll-flow work bran
 
 Paths below are spacedock's. Session folders are `/var/lib/scribbydascribe/sessions/<start time>_<voice channel>/`, and the bot's log is `journalctl -u podman-scribbydascribe -f`.
 
+## 0.1.3
+
+Hotfix `hotfix/1-1130-image-version-tag`. The OCI image is now tagged with the `package.json` version (`scribbydascribe:0.1.3`) instead of `latest`, so `podman ps` on spacedock shows which build is running, and `.dotfiles` reads the tag from `imageFile.imageTag`. No behaviour change in the bot, and no configuration.
+
 ## 0.1.2 (unreleased)
 
 ### Roll 7: a changelog Scribby can read out
