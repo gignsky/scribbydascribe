@@ -15,6 +15,7 @@ import { buildLines, buildTracks, clock, toJson, toMarkdown, toSrt } from './out
 import { SpeakerClusters, rawSpeakerId } from './diarize.js';
 import { getMembers } from './transpose.js';
 import { LIVE_FILE, liveChat, liveHeader, liveMark, liveSpeech } from './livenotes.js';
+import { Announcer } from './tts.js';
 
 function stamp(d) {
   return d.toISOString().replace(/[:]/g, '-').replace(/\..+$/, '');
@@ -32,14 +33,18 @@ export class Suspended extends Error {
   }
 }
 
-/** Join a voice channel and wait until the connection is usable. */
-async function connectVoice(voiceChannel) {
+/**
+ * Join a voice channel and wait until the connection is usable. The bot
+ * joins muted unless it is going to speak (the recording greeting): Discord
+ * does not pass on audio from a self-muted member.
+ */
+async function connectVoice(voiceChannel, { selfMute = true } = {}) {
   const connection = joinVoiceChannel({
     channelId: voiceChannel.id,
     guildId: voiceChannel.guild.id,
     adapterCreator: voiceChannel.guild.voiceAdapterCreator,
     selfDeaf: false, // must hear to record
-    selfMute: true,
+    selfMute,
   });
   try {
     await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
@@ -118,6 +123,7 @@ export class RecordingSession {
   #writes = new Set(); // clip files still being written to disk
   #suspended = false; // shutting down for a restart: unfinished work is kept, not failed
   #liveWrites = Promise.resolve(); // keeps live.md appends in order
+  #announcer = null; // Scribby's voice, made on the first thing it says
   #connect;
 
   /**
@@ -159,7 +165,7 @@ export class RecordingSession {
     this.dir = join(this.#cfg.dataDir, `${stamp(now)}_${this.voiceChannel.name.replace(/[^\w-]+/g, '_')}`);
     await mkdir(join(this.dir, 'clips'), { recursive: true });
     await mkdir(join(this.dir, 'tracks'), { recursive: true });
-    this.connection = await this.#connect(this.voiceChannel);
+    this.connection = await this.#connect(this.voiceChannel, { selfMute: !this.speaks });
 
     // The sync anchor: every timestamp in the outputs is an offset from here.
     this.startedAt = Date.now();
@@ -171,6 +177,30 @@ export class RecordingSession {
   /** Whether this session keeps live notes (live.md) as it goes. */
   get liveNotes() {
     return this.#cfg.liveNotes !== false;
+  }
+
+  /** Whether Scribby greets the call out loud (SCRIBBYDASCRIBE_JOIN_NOTICE). */
+  get speaks() {
+    return this.#cfg.joinNotice === 'speak' || this.#cfg.joinNotice === 'both';
+  }
+
+  /**
+   * Say something over the call, after anything Scribby is already saying.
+   * Resolves true once it has been heard to the end; false, with the reason
+   * logged, if it could not be said (no espeak-ng, playback failed, the
+   * call is over). Never rejects, so a failed greeting cannot touch the
+   * recording.
+   * @returns {Promise<boolean>}
+   */
+  async say(text) {
+    if (this.stopping || this.#suspended || !this.connection) return false;
+    this.#announcer ??= new Announcer(this.#cfg);
+    return this.#announcer.say(this.connection, text);
+  }
+
+  /** A note about the recording itself in live.md, e.g. that someone was greeted. */
+  mark(text) {
+    this.#liveMark(text);
   }
 
   /** Append to live.md, in order, after everything appended before. */
@@ -218,6 +248,10 @@ export class RecordingSession {
 
   #listen(userId) {
     if (this.stopping || this.pausedAt || this.#active.has(userId)) return;
+    // Discord does not play a member's own audio back to them, but be sure:
+    // Scribby's greeting is never part of the recording, and nor are other
+    // bots (music, soundboards).
+    if (userId === this.guild.client?.user?.id) return;
     const member = this.guild.members.cache.get(userId);
     if (member?.user.bot) return;
     this.#name(userId); // warm the cache
@@ -504,6 +538,7 @@ export class RecordingSession {
     this.#phase = 'transcribing';
     // Flush every open clip, then hang up.
     this.#flushActive();
+    this.#announcer?.stop();
     this.connection?.destroy();
 
     this.#drain = { atMs: Date.now(), audioDoneMs: this.#audioDoneMs };
@@ -568,6 +603,7 @@ export class RecordingSession {
         this.#liveMark('Recording paused while the bot restarts.', this.suspendedAt);
       }
       this.#flushActive();
+      this.#announcer?.stop();
       this.connection?.destroy();
     }
     await Promise.allSettled([...this.#writes]);
@@ -660,7 +696,7 @@ export class RecordingSession {
 
   /** Back into the call after a restart, recording again unless someone had paused it. */
   async rejoin() {
-    this.connection = await this.#connect(this.voiceChannel);
+    this.connection = await this.#connect(this.voiceChannel, { selfMute: !this.speaks });
     this.#watchConnection();
     const last = this.#pauses.at(-1);
     if (last?.restart && last.endMs == null) {
