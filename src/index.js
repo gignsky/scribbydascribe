@@ -35,13 +35,13 @@ import {
   describeLast,
   finishedLine,
   inviteUrl,
-  joinNotice,
   joinedRecording,
   ownerAlert,
   ownerOf,
   shouldAlertOwner,
 } from './status.js';
 import { roll } from './dice.js';
+import { greetedMark, greeting, joinLine, noticePlan, textDue } from './notice.js';
 import {
   FORMATS,
   MAX_CHOICES,
@@ -467,9 +467,8 @@ async function resumeOne(c, state) {
     ? `⏸️ **scribbydascribe is back** after a restart (${down}). The recording of ${name} is still paused; \`/scribe resume\` continues.`
     : `🔴 **Recording of ${name} resumed** after a restart. The ${down} the bot was down is marked as a gap in the transcript. ` +
       (recordChat ? 'Everything said in the channel and posted in the server is being saved again.' : 'Everything said in the channel is being saved again.');
-  for (const ch of new Set([textChannel, voiceChannel.isTextBased() ? voiceChannel : null])) {
-    await ch?.send(notice).catch(() => {});
-  }
+  await textChannel?.send(notice).catch(() => {});
+  if (!session.pausedAt) tell(session, 'resume', { name: 'everyone', toldIn: textChannel });
 }
 
 /** Text messages anywhere in a server being recorded go into its session. */
@@ -626,16 +625,13 @@ async function onInteraction(i) {
     if (sub === 'resume' && !current.resume()) {
       return i.reply({ content: 'Not paused.', flags: MessageFlags.Ephemeral });
     }
-    // Like the start notice, everyone in the call should know.
+    // Like the start notice: said once, where the command was run.
     const notice =
       sub === 'pause'
         ? `⏸️ **Recording of ${name} paused** by ${i.user}. Nothing said or posted now is saved. \`/scribe resume\` continues.`
         : `🔴 **Recording of ${name} resumed** by ${i.user}. ` +
           (recordChat ? 'Everything said in the channel and posted in the server is being saved again.' : 'Everything said in the channel is being saved again.');
     await i.reply(notice);
-    if (current.voiceChannel.isTextBased() && current.voiceChannel.id !== i.channelId) {
-      await current.voiceChannel.send(notice).catch(() => {});
-    }
     return;
   }
 
@@ -683,7 +679,8 @@ async function onInteraction(i) {
   sessions.set(i.guildId, session);
   alertOwner(session, i.user);
 
-  // Everyone in the call should know they are being recorded.
+  // Everyone in the call should know they are being recorded: one text
+  // notice, where the command was run, and Scribby says so over the call.
   const notice =
     `🔴 **Recording and transcribing ${voiceChannel.name}**, started by ${i.user}. ` +
     (recordChat
@@ -693,30 +690,62 @@ async function onInteraction(i) {
     `Use \`/scribe stop\` to end it.`;
   if (i.deferred) await i.editReply(notice);
   else await i.channel.send(notice);
-  if (voiceChannel.isTextBased() && voiceChannel.id !== i.channelId) {
-    await voiceChannel.send(notice).catch(() => {});
-  }
+  tell(session, 'start', { name: 'everyone', toldIn: i.channel });
 }
 
-/** RecordingSession -> ids of people already told it is recording */
+/** RecordingSession -> { seen: ids of people already greeted, lastTextAt: when the join line was last posted } */
 const greeted = new WeakMap();
 
-// Tell anyone who joins mid-recording that they are being recorded, once per
-// person per session, in the voice channel's own chat where it has one.
+function greetedIn(session) {
+  let g = greeted.get(session);
+  if (!g) greeted.set(session, (g = { seen: new Set(), lastTextAt: 0 }));
+  return g;
+}
+
+/**
+ * Let the call know it is being recorded, the way SCRIBBYDASCRIBE_JOIN_NOTICE
+ * says (src/notice.js): Scribby's spoken greeting, a short line in the
+ * voice channel's chat, both or neither. A greeting that cannot be said is
+ * logged and becomes the short line instead. The line is posted at most
+ * once every few minutes, however many people arrive, and only where the
+ * text notice did not already go (`toldIn`). Nothing here can fail the
+ * recording: every failure is caught, and the caller does not wait.
+ * @param {'start' | 'join' | 'resume'} event
+ * @param {{ name: string, toldIn?: import('discord.js').TextBasedChannel | null }} o
+ */
+function tell(session, event, { name, toldIn = null }) {
+  return tellAsync(session, event, { name, toldIn }).catch((err) => console.error('[bot] recording notice failed:', err));
+}
+
+async function tellAsync(session, event, { name, toldIn }) {
+  const plan = noticePlan({ event, mode: cfg.joinNotice });
+  const channelName = session.voiceChannel.name;
+  let said = false;
+  if (plan.speak) {
+    said = await session.say(greeting({ phrase: cfg.ttsPhrase, name, channelName, recordChat }));
+    if (said) session.mark(greetedMark(name));
+  }
+  // The join line in text mode, or the quiet stand-in for a greeting that
+  // could not be said. Start and resume already posted their notice.
+  const wantsText = event === 'join' ? plan.text : false;
+  if (!wantsText && !(plan.speak && !said)) return;
+  if (session.stopping) return;
+  const chat = session.voiceChannel.isTextBased() ? session.voiceChannel : session.textChannel;
+  if (!chat || chat.id === toldIn?.id) return;
+  const g = greetedIn(session);
+  const now = Date.now();
+  if (!textDue(g.lastTextAt, now)) return;
+  g.lastTextAt = now;
+  await chat.send({ content: joinLine({ channelName, recordChat, paused: Boolean(session.pausedAt) }), allowedMentions: { parse: [] } }).catch(() => {});
+}
+
+// Greet anyone who joins mid-recording, once per person per session.
 function greetJoiner(session, oldState, newState) {
   if (session.stopping || !joinedRecording(oldState, newState, session.voiceChannel.id)) return;
-  const seen = greeted.get(session) ?? new Set();
-  greeted.set(session, seen);
-  if (seen.has(newState.id)) return;
-  seen.add(newState.id);
-  const notice = joinNotice({
-    mention: `<@${newState.id}>`,
-    channelName: session.voiceChannel.name,
-    recordChat,
-    paused: Boolean(session.pausedAt),
-  });
-  const where = session.voiceChannel.isTextBased() ? session.voiceChannel : session.textChannel;
-  where?.send({ content: notice, allowedMentions: { users: [newState.id] } }).catch(() => {});
+  const g = greetedIn(session);
+  if (g.seen.has(newState.id)) return;
+  g.seen.add(newState.id);
+  tell(session, 'join', { name: newState.member?.displayName ?? 'there' });
 }
 
 // Leave on our own once everyone else has gone.

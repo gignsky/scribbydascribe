@@ -58,7 +58,7 @@ Then:
 
 Please read this before you record anyone.
 
-- **Everyone is told.** `/scribe start` announces the recording in the channel it was run in and in the voice channel's chat. Anyone who joins the call while it is recording is told too, by name. Pausing and resuming are announced the same way.
+- **Everyone is told.** `/scribe start` posts one notice, in the channel it was run in, and Scribby then says so out loud in the call: a short greeting that the call is being recorded and transcribed. Anyone who joins while it is recording gets the same greeting, by name, once. The chat is not pinged for each arrival; the maintainer can switch the greeting to a rate-limited text line instead (`SCRIBBYDASCRIBE_JOIN_NOTICE`, below). Pausing and resuming are announced where the command was run.
 - **What is kept:** the audio of each speaker, the transcript, and, while recording, messages posted in any text channel the bot can see (a channel hidden from the bot's role is never read, and the maintainer can turn chat recording off altogether). Nothing is captured while a recording is paused.
 - **Live notes:** while a recording runs, the transcript so far is also kept on the host as it is transcribed (`live.md`), so the maintainer's own tools can read the call while it is still going. The start announcement says so.
 - **Where it lives:** on the maintainer's own machine, not a cloud service. Speech is turned into text on that machine too (with Whisper), so audio is never sent to a transcription company.
@@ -74,9 +74,9 @@ Transcription runs on a CPU, in the order recordings come in, shared between eve
 
 | Command | What it does |
 |---|---|
-| `/scribe start` | Joins your current voice channel and starts recording. It announces the recording in the channel where you ran the command and in the voice channel's chat. |
-| `/scribe pause` | Stops capturing audio but stays in the call. The pause is announced like the start is. Nothing said while paused is saved. |
-| `/scribe resume` | Starts capturing again, and says so in the channel. |
+| `/scribe start` | Joins your current voice channel and starts recording. It posts one notice in the channel where you ran the command, and Scribby greets the call out loud to say it is being recorded (see [Recording notices](#recording-notices)). |
+| `/scribe pause` | Stops capturing audio but stays in the call. The pause is announced where the command was run. Nothing said while paused is saved. |
+| `/scribe resume` | Starts capturing again, and says so where the command was run. |
 | `/scribe stop` | Stops recording, finishes transcribing, and posts `transcript.md` in the channel where recording started. Until then, its reply is a progress message that updates itself every 10 seconds: the step it is on, a progress bar and a rough time left. When the transcript is out it reads ✅. A recording that stops by itself (everyone left, the connection dropped, the container stopped) posts the same progress message in the channel where it was started. |
 | `/scribe status` | While recording: how long, the speakers so far, the line count, and whether transcription is keeping up. If it is behind, it shows how much audio is waiting and roughly how long catching up will take. After a stop, until the transcript is posted: which step it is on (transcribing, writing files, building tracks, posting), with a progress bar, clips done and a rough time left. Once it is posted: when the last recording finished and where its transcript went. It also says if the speech model is still loading. Only you can see the reply. |
 | `/scribe export [format]` | Offers this server's finished sessions (the 25 most recent) in a menu. Pick any number and you get one file: `jsonl` (default) or `csv`, one row per spoken line from all of them, or `md`, each session laid out like its own `transcript.md`, oldest first. `audio` instead gets each chosen session's call audio (see below). Only you see the menu and the files. |
@@ -85,6 +85,14 @@ Transcription runs on a CPU, in the order recordings come in, shared between eve
 | `/roll [dice] [for]` | Rolls dice in the open and shows the working, e.g. `@Ferren 🎲 rolled \`2d20kh1 + 5\` for stealth: [~~4~~, 17] + 5 = **22**`. Takes `NdM` terms joined by `+`/`-`, plain numbers, `d%` for d100, and `khN`/`klN` to keep the highest or lowest N dice (`4d6kh3`, `2d20kh1` for advantage, `2d20kl1` for disadvantage). With no dice given it rolls a `d20`. Up to 100 dice of up to 1000 sides per term. A roll made while the server is being recorded goes into the transcript as a chat line credited to whoever rolled, even when text chat is not being recorded. |
 
 The bot also stops by itself two minutes after the last person leaves. When it stops for that reason, or any other, it writes the files and posts the transcript before it exits. Restarts are the exception (see below).
+
+### Recording notices
+
+`/scribe start` posts its notice once, where it was run, and that is the only text the bot posts about it by default. Everything else is said out loud: Scribby joins unmuted and greets the call with a short text-to-speech phrase that says it is being recorded and transcribed, then greets each person who joins mid-recording by name, once per person. Greetings are played one after another, never over each other, and after a restart the call is greeted again. Each spoken greeting is noted in `live.md` and the transcript (`_[00:12:30] Scribby greeted Gig._`), so the record shows people were told.
+
+`SCRIBBYDASCRIBE_JOIN_NOTICE` picks the behaviour: `speak` (the default), `text` (no speech; a short line in the voice channel's chat instead, with no mention, and at most one every five minutes however many people arrive), `both`, or `none` (the start notice only). In `text` and `none` modes the bot joins muted, as it used to. `SCRIBBYDASCRIBE_TTS_PHRASE` changes the words (`{name}`, `{channel}` and `{chat}` are filled in) and `SCRIBBYDASCRIBE_TTS_VOICE` the espeak-ng voice. If the greeting cannot be said, because espeak-ng is missing or playback fails, the failure is logged and a single quiet text line stands in; the recording is never affected.
+
+The bot's own voice is never recorded: Discord does not send a member their own audio back, and the receiver ignores the bot's user and other bots regardless.
 
 ### Restarts and updates
 
@@ -198,7 +206,7 @@ The rest of this README is for whoever hosts the bot.
 
 ### Deploying on spacedock
 
-1. Push to the `master` branch of `github:gignsky/scribbydascribe`. `master` is the release branch that spacedock deploys.
+1. Release to the `master` branch of `github:gignsky/scribbydascribe`. `master` is the release branch that spacedock deploys, and it only moves through [roll-flow](https://github.com/gignsky/roll-flow): work on a `roll/` branch (`rf create <slug>`), `rf graduate` it into `rolling`, then `rf promote` `rolling` into `master`. The gates in `.roll-flow.toml` run the tests and build the image first.
 2. Add the secret with `just sops`, as a key `scribbydascribe-env` whose value is an env file:
    ```
    DISCORD_TOKEN=...
@@ -235,11 +243,16 @@ These are all environment variables. The defaults suit spacedock.
 | `SCRIBBYDASCRIBE_VOICE_SPLIT_THRESHOLD` | `0.75` | `/scribe transpose`'s voice-matching cosine similarity (0-1). Lower catches more of the same person's lines but blurs similar voices together; higher keeps voices apart but can splinter one person into several. |
 | `SCRIBBYDASCRIBE_NOTIFY_OWNER` | `true` | DM the bot's owner whenever someone else starts a recording, on any server: who started it, the server, the voice channel and a link to it. Recordings the owner starts are not reported. The owner must share a server with the bot and accept DMs from it. |
 | `SCRIBBYDASCRIBE_OWNER_ID` | the application's owner | The Discord user ID to DM instead of the application's owner (or, for an app owned by a team, the team's owner). |
+| `SCRIBBYDASCRIBE_JOIN_NOTICE` | `speak` | How the call is told it is being recorded, beyond the one text notice `/scribe start` posts: `speak` (Scribby says a greeting over the call, on start and once to each person who joins), `text` (a short line in the voice channel's chat instead, at most one every five minutes), `both`, or `none`. See [Recording notices](#recording-notices). |
+| `SCRIBBYDASCRIBE_TTS_PHRASE` | Scribby's greeting | What is said. `{name}` is who is greeted (`everyone` on start), `{channel}` the voice channel, and `{chat}` becomes `, text chat included` when chat is recorded. The default: "Greetings, {name}! Scribby the Scribe here, quill inked and ready. {channel} is being recorded and transcribed{chat}, so everything you say goes in the book. Speak clearly; I write down exactly what I hear." |
+| `SCRIBBYDASCRIBE_TTS_VOICE` | `en-gb-x-rp` | The espeak-ng voice (`espeak-ng --voices`), with an optional variant after a plus sign, e.g. `en-gb-x-rp+m3` or `en-us+f2`. |
+| `SCRIBBYDASCRIBE_TTS_SPEED` | `150` | Its speed, in words per minute. |
+| `SCRIBBYDASCRIBE_ESPEAK` | `espeak-ng` | The espeak-ng binary. The image sets it to its own copy. |
 
 ## Development
 
 ```sh
-nix develop          # node 22, python + faster-whisper, ffmpeg, espeak-ng
+nix develop          # node 22, python + faster-whisper, ffmpeg, espeak-ng (Scribby's voice, and the test voices)
 npm ci
 npm test             # unit tests + a speech round trip through Opus and Whisper
 DISCORD_TOKEN=... npm start
@@ -252,7 +265,7 @@ The round-trip test synthesises two voices with espeak-ng and encodes them to Op
 
 - **No video.** Discord's bot API cannot receive cameras or Go Live streams. The only tools that can are selfbots, which break Discord's terms of service.
 - **Encryption.** Discord has end-to-end encrypted all calls (DAVE) since 2026. Receiving audio needs `@discordjs/voice` ≥ 0.19.2 with `@snazzah/davey`, and both are pinned here. If Discord changes the protocol, update those two packages first.
-- **Consent.** Recording is announced when it starts, and to each person who joins while it runs. It cannot tell who has agreed: anyone who has not should leave the call. See [Privacy and consent](#privacy-and-consent).
+- **Consent.** Recording is announced when it starts, and Scribby greets each person who joins while it runs. It cannot tell who has agreed: anyone who has not should leave the call. See [Privacy and consent](#privacy-and-consent).
 
 ## Roadmap
 
