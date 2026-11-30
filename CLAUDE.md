@@ -19,6 +19,7 @@ A Discord bot that records voice calls and writes per-speaker, timestamped trans
 | `src/output.js` | transcript md/srt/json and ffmpeg-built aligned speaker tracks |
 | `worker/transcribe.py` | long-lived faster-whisper process |
 | `nix/package.nix`, `nix/image.nix`, `flake.nix` | the program, the image (`packages.default`) and the dev shell |
+| `.roll-flow.toml` | the roll-flow declaration: branches, gates, versioning (see Workflow below) |
 | `deploy/scribbydascribe.nix` | reference copy of the spacedock service payload; the live copy is in `.dotfiles/containers/services/` |
 
 ## Commands
@@ -30,11 +31,25 @@ nix build .#scribbydascribe  # the program; runs the unit tests in checkPhase
 nix build                    # the OCI image tarball
 ```
 
-After changing `package-lock.json`, recompute `npmDepsHash` in `nix/package.nix`: set it to `lib.fakeHash`, build, and copy in the hash from the error.
+`nix/package.nix` builds the npm dependencies straight from `package-lock.json` (`importNpmLock`), so there is no `npmDepsHash` to keep up to date; commit the lockfile with any dependency change. `nix develop` prints the roll-flow cheat sheet and clears a host `LD_LIBRARY_PATH` that would break ffmpeg.
 
-## Branches
+## Workflow: roll-flow
 
-`master` is the main branch: `.dotfiles` pins the flake input to `github:gignsky/scribbydascribe/master`, so what lands on `master` is what spacedock gets on its next `nix flake update scribbydascribe`. Work on a feature branch and merge into `master` when it is tested.
+This repo follows [roll-flow](https://github.com/gignsky/roll-flow), always. `.roll-flow.toml` declares it; `rf` (alias of `roll-flow`) runs it.
+
+```text
+master                 <- stable, the release spacedock deploys; advanced only by `rf promote`
+  └─ rolling           <- integration; advanced only by `rf graduate`
+       └─ roll/N-MMDD-slug   <- numbered work branches, from `rf create <slug>`
+```
+
+`.dotfiles` pins the flake input to `github:gignsky/scribbydascribe/master`, so a promotion is a release: spacedock gets it on its next `nix flake update scribbydascribe`.
+
+- Before changing anything, run `rf status`. If you are not on a roll branch, start one with `rf create <slug>` (or switch to the roll the work belongs to). Never commit to `rolling` or `master` by hand, and never merge into them with plain `git merge` or a GitHub PR merge; that bypasses the gates.
+- A side branch (e.g. `claude/...`) is brought into a roll with `rf integrate <branch>`, not merged straight into `master`.
+- `rf verify` runs the gates for the current branch. `rf graduate` merges a roll into `rolling` (gates: flake check, `npm ci`, unit tests, `nix build .#scribbydascribe`); `rf promote` merges `rolling` into `master` (adds the Whisper round trip and the OCI image build). Do not pass `--force` unless Gig asks, and give a real `--reason` when he does.
+- The version lives in `package.json` and rf owns it: `rf create` marks it `X.Y.Z-roll<N>`, graduate and promote resolve it, and `nix/package.nix` reads it from there. Do not hand-edit it to a `-roll` or `-dev` value. A promotion needs `package.json` ahead of `master`; `rf promote` offers the bump.
+- Graduating and promoting are Gig's calls unless he says otherwise. Finish a roll by getting `rf verify` green and say so.
 
 ## Rules
 
