@@ -1,6 +1,8 @@
 // All configuration comes from the environment, so the same image runs
 // anywhere. Secrets (the bot token) belong in an env file, never in Nix.
 
+import { DEFAULT_MODE, DEFAULT_PHRASE, DEFAULT_VOICE, MODES } from './notice.js';
+
 function int(name, fallback) {
   const raw = process.env[name];
   if (raw === undefined || raw === '') return fallback;
@@ -28,6 +30,12 @@ function bool(name, fallback) {
 function str(name, fallback) {
   const raw = process.env[name];
   return raw === undefined || raw === '' ? fallback : raw;
+}
+
+function choice(name, fallback, allowed) {
+  const raw = str(name, fallback).toLowerCase();
+  if (!allowed.includes(raw)) throw new Error(`${name} must be one of ${allowed.join(', ')}, got "${raw}"`);
+  return raw;
 }
 
 /** The speech-to-text worker's settings; needs no Discord token. */
@@ -107,5 +115,22 @@ export function loadConfig() {
     // owner) unless SCRIBBYDASCRIBE_OWNER_ID names a user.
     notifyOwner: bool('SCRIBBYDASCRIBE_NOTIFY_OWNER', true),
     ownerId: str('SCRIBBYDASCRIBE_OWNER_ID', null),
+    // How the call is told it is being recorded, beyond the one text notice
+    // /scribe start posts where it was run: 'speak' (Scribby says a greeting
+    // over the call, on start and once to each person who joins), 'text' (a
+    // short line in the voice channel's chat, at most one every few
+    // minutes), 'both' or 'none'. See src/notice.js.
+    joinNotice: choice('SCRIBBYDASCRIBE_JOIN_NOTICE', DEFAULT_MODE, MODES),
+    // What Scribby says. {name} is who is greeted ("everyone" on start),
+    // {channel} the voice channel, {chat} ", text chat included" when chat
+    // is recorded.
+    ttsPhrase: str('SCRIBBYDASCRIBE_TTS_PHRASE', DEFAULT_PHRASE),
+    // An espeak-ng voice (`espeak-ng --voices`), with an optional variant
+    // after a plus sign, e.g. en-gb-x-rp+m3 or en-us+f2.
+    ttsVoice: str('SCRIBBYDASCRIBE_TTS_VOICE', DEFAULT_VOICE),
+    // ...and its speed, in words per minute.
+    ttsSpeed: int('SCRIBBYDASCRIBE_TTS_SPEED', 150),
+    // espeak-ng synthesises the greeting; ffmpeg (above) converts it.
+    espeak: str('SCRIBBYDASCRIBE_ESPEAK', 'espeak-ng'),
   };
 }

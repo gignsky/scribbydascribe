@@ -52,6 +52,14 @@ in
       WHISPER_DEVICE = "cpu";
       WHISPER_COMPUTE_TYPE = "int8";
       WHISPER_LANGUAGE = "en";
+      # How the call is told it is being recorded. The default, "speak", has
+      # Scribby greet the call out loud (espeak-ng, in the image) on start
+      # and once per joiner, with one text notice where /scribe start was
+      # run; "text" posts a rate-limited line in the voice chat instead,
+      # "both" does both, "none" only the start notice. The words and voice
+      # can be set with SCRIBBYDASCRIBE_TTS_PHRASE / SCRIBBYDASCRIBE_TTS_VOICE
+      # (see the README's Configuration table).
+      SCRIBBYDASCRIBE_JOIN_NOTICE = "speak";
     };
     volumes = [ "/var/lib/scribbydascribe:/data" ];
     # Posting into a call (README, "Posting into a call"): the bot watches
