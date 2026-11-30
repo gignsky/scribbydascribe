@@ -50,6 +50,19 @@ export function loadWorkerConfig() {
     // 'transcribe', or 'translate' (speech in any language to English text).
     whisperTask: str('WHISPER_TASK', 'transcribe'),
     whisperThreads: int('WHISPER_THREADS', 0),
+    // The hallucination sieve (worker/segment_filter.py). A segment is
+    // dropped when Whisper's no_speech_prob is above the first, or when its
+    // text is a stock Whisper invention ("Thank you.", "You", subtitle
+    // credits) and either its avg_logprob is below the second or the clip is
+    // shorter than the third (ms). null: the worker's defaults (0.6, -1.0,
+    // 1500). Each drop is logged with its numbers at debug level.
+    whisperMaxNoSpeech: float('WHISPER_MAX_NO_SPEECH', null),
+    whisperMinLogprob: float('WHISPER_MIN_LOGPROB', null),
+    whisperMinPhraseMs: int('WHISPER_MIN_PHRASE_MS', null),
+    whisperLogLevel: str('WHISPER_LOG_LEVEL', null),
+    // House words for every server, comma-separated, on top of the per-server
+    // glossary files under <dataDir>/glossary/ (src/vocabulary.js).
+    glossary: str('SCRIBBYDASCRIBE_GLOSSARY', ''),
   };
 }
 

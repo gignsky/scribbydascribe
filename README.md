@@ -135,6 +135,46 @@ Declaring a roster only changes clips from then on; it does not relabel what alr
 
 The roster itself (who is declared behind which account, per server) lives in `transpose.json` at the top of the sessions directory, not inside any one session's folder.
 
+### House vocabulary
+
+Whisper has never heard of your server. Left alone it writes Lilu as "Lelu" or "Leeloo", Scribby as "Scrooby" and Column & Coin as "Column and Coing". So before each clip Scribby primes it with a short sentence naming the people in the call and the server's own words, and the model spells them that way.
+
+The names take care of themselves: everyone in the voice channel (by display name), everyone who has spoken, and everyone who has posted in chat during the recording, refreshed for each clip, so someone who joins mid-call is in the list from their first line. The words are yours to give, as a **glossary**: a file on the host, under the sessions directory, read at the start of each recording.
+
+```
+<data dir>/glossary/<server id>.md   # one server's words (the server ID, from Discord's developer mode)
+<data dir>/glossary/default.md       # for any server without its own file
+```
+
+One term per line, spelled the way you want it to appear, with `#` starting a comment:
+
+```markdown
+# the house
+Scribby
+Lord Gig
+Lilu
+# the campaign
+Column & Coin
+Majórem Glóriam
+# tools people mention
+Ready Room
+MusicBrainz
+```
+
+On spacedock the data directory is `/var/lib/scribbydascribe/sessions`. Words for every server can also be given in the environment, as `SCRIBBYDASCRIBE_GLOSSARY="Scribby, Ready Room"`, and `scribby-live` uses that list too. A name that appears in both the call and the glossary is spelled the glossary's way.
+
+The sentence is capped at about 320 characters so it stays well inside Whisper's prompt window: a long glossary and a crowded call are trimmed from the end of whichever is taking up more room, so keep the words that matter most near the top of the file. It is passed as faster-whisper's `initial_prompt`, and as its `hotwords` where the installed version has them. Priming costs a little: on spacedock-like hardware a clip takes roughly a tenth longer to transcribe with a full prompt than without (measured on the `small` model: about 4.4 s against 5.0 s for a 7 s clip). `/scribe status` measures the real rate, so its time estimates stay right either way. A server with no glossary and nobody in the call pays nothing.
+
+### Breath noise and "Thank you."
+
+Whisper, trained on subtitled video, invents a line when it hears nothing much: "Thank you.", "You", "Mm-hmm", "Thanks for watching!" or subtitle credits, out of a breath or a click. Clips shorter than `SCRIBBYDASCRIBE_MIN_CLIP_MS` are never transcribed, and the worker drops a segment:
+
+- when Whisper's own `no_speech_prob` for it is above `WHISPER_MAX_NO_SPEECH` (0.6);
+- when its text is one of those stock phrases (case and trailing punctuation aside) and Whisper was unsure of it, `avg_logprob` under `WHISPER_MIN_LOGPROB` (-1.0);
+- when its text is one of those phrases and the clip is shorter than `WHISPER_MIN_PHRASE_MS` (1500 ms), however sure Whisper sounds.
+
+A real "Thank you." spoken over a couple of seconds, or any other words Whisper merely mumbled through, stays. Each drop is logged at debug level with its text and numbers (`WHISPER_LOG_LEVEL=debug`), so the thresholds can be tuned from the journal. The rule itself is `worker/segment_filter.py`.
+
 ### Export format
 
 `md` keeps each session's own transcript as-is. For `jsonl`/`csv`, each row is one spoken line, in time order across all the chosen sessions:
@@ -231,10 +271,15 @@ These are all environment variables. The defaults suit spacedock.
 | `WHISPER_MODEL` | `small` | Whisper model size: `base`, `small`, `medium` or `large-v3`. Larger models are more accurate and slower on the CPU. |
 | `WHISPER_LANGUAGE` | `en` | Language of the speech. Leave it empty to auto-detect per clip. |
 | `WHISPER_DEVICE` / `WHISPER_COMPUTE_TYPE` | `cpu` / `int8` | The Polaris GPU has no CUDA, so transcription runs on the CPU. |
+| `WHISPER_MAX_NO_SPEECH` | `0.6` | A segment whose `no_speech_prob` is above this is dropped. See [Breath noise](#breath-noise-and-thank-you). |
+| `WHISPER_MIN_LOGPROB` | `-1.0` | A stock Whisper phrase ("Thank you.", "You", subtitle credits) with `avg_logprob` below this is dropped. |
+| `WHISPER_MIN_PHRASE_MS` | `1500` | A stock Whisper phrase on a clip shorter than this (ms) is dropped. |
+| `WHISPER_LOG_LEVEL` | `info` | `debug` logs each dropped segment with its numbers, for tuning the three above. |
+| `SCRIBBYDASCRIBE_GLOSSARY` | empty | House words for every server, comma-separated, on top of the glossary files under `<data dir>/glossary/`. See [House vocabulary](#house-vocabulary). |
 | `SCRIBBYDASCRIBE_SILENCE_MS` | `800` | Silence that ends a speaker's clip. |
 | `SCRIBBYDASCRIBE_MAX_CLIP_MS` | `10000` | Long speeches are split at this length so they transcribe, and reach the live notes, while the call is still going. |
 | `SCRIBBYDASCRIBE_LIVE_NOTES` | `true` | Keep `live.md`, the transcript so far, in each session folder as the call goes. |
-| `SCRIBBYDASCRIBE_MIN_CLIP_MS` | `400` | Clips shorter than this are kept as audio but not transcribed, because Whisper invents words on coughs and clicks. |
+| `SCRIBBYDASCRIBE_MIN_CLIP_MS` | `400` | Clips shorter than this are kept as audio but not transcribed, because Whisper invents words on coughs and clicks. Longer ones go through the [hallucination sieve](#breath-noise-and-thank-you). |
 | `SCRIBBYDASCRIBE_ALONE_TIMEOUT_MS` | `120000` | How long the bot stays alone in the channel before it stops. |
 | `SCRIBBYDASCRIBE_RESUME_AFTER_RESTART` | `true` | On a container stop, suspend recordings and carry on with them when the bot starts again, instead of finishing them. |
 | `SCRIBBYDASCRIBE_RESUME_WINDOW_MS` | `900000` | If the bot is down longer than this, suspended recordings are finished as they stood instead of resumed. |

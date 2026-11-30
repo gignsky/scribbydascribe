@@ -16,6 +16,7 @@ import { SpeakerClusters, rawSpeakerId } from './diarize.js';
 import { getMembers } from './transpose.js';
 import { LIVE_FILE, liveChat, liveHeader, liveMark, liveSpeech } from './livenotes.js';
 import { Announcer } from './tts.js';
+import { loadGlossary, vocabularyFor } from './vocabulary.js';
 
 function stamp(d) {
   return d.toISOString().replace(/[:]/g, '-').replace(/\..+$/, '');
@@ -124,6 +125,7 @@ export class RecordingSession {
   #suspended = false; // shutting down for a restart: unfinished work is kept, not failed
   #liveWrites = Promise.resolve(); // keeps live.md appends in order
   #announcer = null; // Scribby's voice, made on the first thing it says
+  #glossary = null; // Promise<string[]>: the server's house words, read once per session
   #connect;
 
   /**
@@ -335,6 +337,33 @@ export class RecordingSession {
     return promise;
   }
 
+  /**
+   * The house vocabulary Whisper is primed with for a clip (see
+   * src/vocabulary.js): the display names of everyone in the voice channel
+   * right now, then everyone who has spoken or posted in this recording,
+   * then the server's glossary. The channel's member list is Discord's own
+   * cache, kept current as people join and leave, so a joiner's name is in
+   * the vocabulary from their first clip.
+   * @returns {Promise<{prompt: string, hotwords: string} | null>}
+   */
+  async vocabulary() {
+    this.#glossary ??= loadGlossary({ dataDir: this.#cfg.dataDir, guildId: this.guild.id, envList: this.#cfg.glossary }).catch(
+      (err) => {
+        console.warn(`[session] glossary unavailable: ${err.message}`);
+        return [];
+      },
+    );
+    const names = [];
+    const botId = this.guild.client?.user?.id;
+    for (const m of this.voiceChannel.members?.values?.() ?? []) {
+      if (m.user?.bot || m.id === botId) continue;
+      names.push(m.displayName ?? m.user?.username);
+    }
+    for (const name of this.#names.values()) names.push(name);
+    for (const entry of this.#chat) if (!entry.bot) names.push(entry.author);
+    return vocabularyFor({ names: names.filter((n) => typeof n === 'string'), glossary: await this.#glossary });
+  }
+
   /** Transcribe one clip once its file is on disk. */
   #transcribeClip(clip, written = Promise.resolve()) {
     const { speakerId, offsetMs, durationMs, file } = clip;
@@ -346,7 +375,8 @@ export class RecordingSession {
         if (!transcribe) return;
         const speaker = await this.#name(speakerId);
         const diarizer = await this.#diarizerFor(speakerId);
-        const res = await this.#transcriber.transcribe(join(this.dir, file), durationMs, { embed: Boolean(diarizer) });
+        const vocabulary = await this.vocabulary();
+        const res = await this.#transcriber.transcribe(join(this.dir, file), durationMs, { embed: Boolean(diarizer), vocabulary });
         let entrySpeakerId = speakerId;
         let entrySpeaker = speaker;
         if (diarizer && res.embedding) {
