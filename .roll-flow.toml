@@ -32,6 +32,7 @@ hosts = []
 # package.json, the unit tests pass (the Whisper speech round trip is skipped),
 # and the program builds, which also catches a stale npmDepsHash.
 roll_to_rolling_gates = [
+    "sh scripts/check-changelog.sh",
     "nix flake check",
     "nix develop --command npm ci",
     "SCRIBBYDASCRIBE_SKIP_E2E=1 nix develop --command npm test",
@@ -42,6 +43,7 @@ roll_to_rolling_gates = [
 # the Opus -> Whisper round trip (downloads a Whisper model on first run), the
 # program, and the OCI image itself.
 rolling_to_main_gates = [
+    "sh scripts/check-changelog.sh",
     "nix flake check",
     "nix develop --command npm ci",
     "nix develop --command npm test",
