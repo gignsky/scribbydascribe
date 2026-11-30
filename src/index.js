@@ -8,11 +8,13 @@
 //   /scribe status  what is being recorded, or how far a stopped one has got
 //   /scribe export  combine chosen sessions' transcripts into one file, or get their audio
 //   /scribe transpose  split one Discord user's shared mic into named party members
+//   /scribe changelog  what changed in this build, and how to test it; one roll in full; or the file
 //   /scribe help    list the commands
 //   /roll           roll dice, e.g. `/roll 2d20kh1+5`; kept in any recording
 
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -27,24 +29,41 @@ import {
 import { loadConfig } from './config.js';
 import { intentsFor, isDisallowedIntents, probeChatIntent } from './intents.js';
 import { RecordingSession, Suspended, findSuspended } from './session.js';
+import { sweepStale } from './sweep.js';
+import { isRecordingNick, restoreNick, wearRecordingNick } from './nickname.js';
 import { Transcriber } from './transcriber.js';
 import { clock } from './output.js';
 import {
-  HELP,
+  helpText,
   describe,
   describeLast,
   finishedLine,
   inviteUrl,
-  joinNotice,
   joinedRecording,
   ownerAlert,
+  ownerDone,
   ownerOf,
   shouldAlertOwner,
 } from './status.js';
 import { roll } from './dice.js';
 import {
+  CHANGELOG_FILE,
+  NO_CHANGELOG,
+  findEntry,
+  loadChangelog,
+  loadVersion,
+  noSuchRoll,
+  renderEntry,
+  rollNumber,
+  splitMessage,
+  summary,
+  versionLine,
+} from './changelog.js';
+import { greetedMark, greeting, joinLine, noticePlan, startNotice, textDue } from './notice.js';
+import {
   FORMATS,
   MAX_CHOICES,
+  attachmentContents,
   audioFiles,
   choiceFor,
   exportRows,
@@ -59,6 +78,13 @@ import { applyTranspose } from './retranspose.js';
 
 const cfg = loadConfig();
 await mkdir(cfg.dataDir, { recursive: true });
+
+// The build identifies itself: the version from package.json, in the log,
+// under /scribe status and /scribe help, and at the top of /scribe changelog.
+// CHANGELOG.md ships with the build; a build without it still runs.
+const version = await loadVersion();
+const changelog = await loadChangelog();
+if (!changelog) console.warn(`[bot] ${NO_CHANGELOG}: CHANGELOG.md is not beside package.json`);
 
 const transcriber = new Transcriber(cfg);
 transcriber.start();
@@ -175,6 +201,12 @@ const command = new SlashCommandBuilder()
           .setDescription(`Comma-separated party member names, e.g. "Alice, Bob" (blank stops splitting them)`),
       ),
   )
+  .addSubcommand((s) =>
+    s
+      .setName('changelog')
+      .setDescription('What changed in this build and how to test it')
+      .addStringOption((o) => o.setName('roll').setDescription('A roll number for its full entry with test steps, or "all" for the whole file').setMaxLength(40)),
+  )
   .addSubcommand((s) => s.setName('help').setDescription('List the /scribe commands'));
 
 const rollCommand = new SlashCommandBuilder()
@@ -223,7 +255,7 @@ async function sendExport(i) {
   const chosen = (await listSessions(cfg.dataDir, i.guildId)).filter((s) => i.values.includes(s.key));
   if (format === 'audio') return sendAudio(i, chosen);
   const rows = format === 'md' ? null : exportRows(chosen);
-  const body = Buffer.from(format === 'md' ? renderMarkdown(chosen) : renderExport(rows, format));
+  const body = Buffer.from(format === 'md' ? renderMarkdown(chosen, await attachmentContents(cfg.dataDir, chosen)) : renderExport(rows, format));
   const name = `scribbydascribe-export_${new Date().toISOString().replace(/[:]/g, '-').replace(/\..+$/, '')}.${format}`;
   const lineCount = rows ? rows.length : chosen.reduce((n, s) => n + (s.lines?.length ?? 0) + (s.chat?.length ?? 0), 0);
   const summary = `${chosen.length} session(s), ${lineCount} line(s)`;
@@ -336,6 +368,33 @@ async function sendAudio(i, chosen) {
   });
 }
 
+/**
+ * /scribe changelog: the running version and the newest version's entries;
+ * with a roll number, that entry in full, split into as many ephemeral
+ * messages as it takes; with "all", CHANGELOG.md itself. Only the asker sees
+ * any of it.
+ */
+async function showChangelog(i) {
+  const flags = MessageFlags.Ephemeral;
+  const quiet = { parse: [] };
+  if (!changelog) return i.reply({ content: `${versionLine(version)}\n${NO_CHANGELOG[0].toUpperCase()}${NO_CHANGELOG.slice(1)}.`, flags });
+  const arg = i.options.getString('roll')?.trim();
+  if (!arg) return i.reply({ content: summary(changelog, version), flags, allowedMentions: quiet });
+  if (/^all$/i.test(arg)) {
+    return i.reply({
+      content: `The whole changelog, as shipped in this build.\n${versionLine(version)}`,
+      files: [new AttachmentBuilder(fileURLToPath(CHANGELOG_FILE), { name: 'CHANGELOG.md' })],
+      flags,
+    });
+  }
+  const n = rollNumber(arg);
+  const entry = n === null ? null : findEntry(changelog, n);
+  if (!entry) return i.reply({ content: noSuchRoll(changelog, arg), flags, allowedMentions: quiet });
+  const [first, ...rest] = splitMessage(renderEntry(entry));
+  await i.reply({ content: first, flags, allowedMentions: quiet });
+  for (const piece of rest) await i.followUp({ content: piece, flags, allowedMentions: quiet });
+}
+
 /** /roll: roll in public, and into this server's recording if there is one. */
 async function rollDice(i) {
   const expr = i.options.getString('dice') ?? 'd20';
@@ -363,7 +422,7 @@ async function rollDice(i) {
 }
 
 async function onReady(c) {
-  console.log(`[bot] logged in as ${c.user.tag}${recordChat ? '; recording text chat too' : ''}`);
+  console.log(`[bot] scribbydascribe ${version ?? 'unknown version'} logged in as ${c.user.tag}${recordChat ? '; recording text chat too' : ''}`);
   if (cfg.guildId) {
     const guild = await c.guilds.fetch(cfg.guildId);
     await guild.commands.set(commands);
@@ -382,12 +441,81 @@ async function onReady(c) {
     }
   }
   // Once only: a voice-only reconnect fires ready again.
-  resuming ??= resumeSuspended(c).catch((err) => console.error('[bot] resuming recordings failed:', err));
+  resuming ??= resumeSuspended(c)
+    .catch((err) => console.error('[bot] resuming recordings failed:', err))
+    .then(() => closeStale())
+    .then(() => tidyNicknames(c));
 }
 
 let resuming = null;
 /** The user told about recordings someone else starts (see SCRIBBYDASCRIBE_NOTIFY_OWNER). */
 let ownerId = null;
+/** guildId -> how many recordings a crash had left open there, closed at this start (see closeStale) */
+const swept = new Map();
+
+/**
+ * Close the recordings a crash left open (session.json still live, no
+ * resume.json): after the suspended ones are back, so theirs are not
+ * mistaken for stale, and leaving alone whatever is recording or finishing
+ * now. Never fails the start.
+ */
+async function closeStale() {
+  if (!cfg.sweepStale) return;
+  try {
+    const active = [...sessions.values(), ...finishing.keys()].map((s) => s.dir);
+    for (const r of await sweepStale(cfg.dataDir, { active })) swept.set(r.guildId, (swept.get(r.guildId) ?? 0) + 1);
+  } catch (err) {
+    console.error('[bot] closing stale recordings failed:', err);
+  }
+}
+
+/** guildId -> the nickname to put back when the recording there ends */
+const nicknames = new Map();
+/** guilds already told, once, that the nickname cannot be changed */
+const nickWarned = new Set();
+
+function warnNick(guild, err) {
+  if (nickWarned.has(guild.id)) return;
+  nickWarned.add(guild.id);
+  console.warn(`[bot] could not change the nickname in ${guild.name} (the bot needs Change Nickname): ${err.message}`);
+}
+
+async function me(guild) {
+  return guild.members.me ?? (await guild.members.fetchMe());
+}
+
+/** "<name> (recording)" while the session runs in its server. Never throws. */
+async function wearNick(session) {
+  if (!cfg.recordingNickname) return;
+  const { guild } = session;
+  try {
+    nicknames.set(guild.id, await wearRecordingNick(await me(guild)));
+  } catch (err) {
+    warnNick(guild, err);
+  }
+}
+
+/** The nickname from before the recording, or the name under the suffix when that is not known. Never throws. */
+async function dropNick(guild) {
+  if (!cfg.recordingNickname) return;
+  const previous = nicknames.get(guild.id);
+  nicknames.delete(guild.id);
+  try {
+    await restoreNick(await me(guild), previous);
+  } catch (err) {
+    warnNick(guild, err);
+  }
+}
+
+/** After a crash the recording nickname is still on: take it off wherever nothing is recording. */
+async function tidyNicknames(c) {
+  if (!cfg.recordingNickname) return;
+  for (const guild of c.guilds.cache.values()) {
+    if (sessions.has(guild.id) || !isRecordingNick(guild.members.me?.nickname)) continue;
+    console.log(`[bot] taking the recording nickname off in ${guild.name}: nothing is being recorded there`);
+    await dropNick(guild);
+  }
+}
 
 // DM the owner that a recording started, unless they started it. A failed DM
 // (DMs closed, no shared server) is logged and never gets in the recording's way.
@@ -404,6 +532,24 @@ function alertOwner(session, starter) {
   client.users
     .send(ownerId, { content, allowedMentions: { parse: [] } })
     .catch((err) => console.error('[bot] could not tell the owner about a new recording:', err.message));
+}
+
+// ...and that it has ended, with whether the bot is now idle, so an update
+// does not land in the middle of someone else's call. Once per recording;
+// a restart mid-transcript is not an end.
+function alertOwnerDone(session, reason) {
+  if (!shouldAlertOwner({ notify: cfg.notifyOwner, ownerId, starterId: session.startedBy.id })) return;
+  const running = sessions.size + [...finishing.keys()].filter((s) => s !== session).length;
+  const content = ownerDone({
+    guildName: session.guild.name,
+    channelName: session.voiceChannel.name,
+    durationMs: session.meta.durationMs,
+    reason,
+    running,
+  });
+  client.users
+    .send(ownerId, { content, allowedMentions: { parse: [] } })
+    .catch((err) => console.error('[bot] could not tell the owner a recording ended:', err.message));
 }
 
 /** Pick up every recording the last shutdown left suspended. */
@@ -462,14 +608,14 @@ async function resumeOne(c, state) {
   }
 
   sessions.set(guild.id, session);
+  wearNick(session); // still on from before the restart, as a rule
   console.log(`[bot] resumed recording ${name} after ${down} down`);
   const notice = session.pausedAt
     ? `⏸️ **scribbydascribe is back** after a restart (${down}). The recording of ${name} is still paused; \`/scribe resume\` continues.`
     : `🔴 **Recording of ${name} resumed** after a restart. The ${down} the bot was down is marked as a gap in the transcript. ` +
       (recordChat ? 'Everything said in the channel and posted in the server is being saved again.' : 'Everything said in the channel is being saved again.');
-  for (const ch of new Set([textChannel, voiceChannel.isTextBased() ? voiceChannel : null])) {
-    await ch?.send(notice).catch(() => {});
-  }
+  await textChannel?.send(notice).catch(() => {});
+  if (!session.pausedAt) tell(session, 'resume', { name: 'everyone', toldIn: textChannel });
 }
 
 /** Text messages anywhere in a server being recorded go into its session. */
@@ -529,6 +675,9 @@ async function postTranscript(session, reason, progress) {
     clearTimeout(aloneTimers.get(session.guild.id));
     aloneTimers.delete(session.guild.id);
   }
+  // The call is over as far as the server can see, however long the
+  // transcript takes; unless a newer recording has the name already.
+  if (!sessions.has(session.guild.id)) dropNick(session.guild);
 
   const stopping = session.stop(reason);
   if (!progress) {
@@ -543,7 +692,10 @@ async function postTranscript(session, reason, progress) {
   try {
     res = await stopping;
   } catch (err) {
-    if (!(err instanceof Suspended)) throw err;
+    if (!(err instanceof Suspended)) {
+      alertOwnerDone(session, `${reason}; its transcript failed: ${err.message}`);
+      throw err;
+    }
     stopProgress();
     await progress?.(`⏸️ Transcript of **${session.voiceChannel.name}** on hold: the bot is restarting. It picks up where it left off once the bot is back.`).catch(() => {});
     return null;
@@ -576,6 +728,7 @@ async function postTranscript(session, reason, progress) {
   await progress?.(finishedLine(done)).catch(() => {});
   lastFinished.set(session.guild.id, { ...done, finishedAt: Date.now(), postedIn: session.textChannel.toString?.() });
   console.log(`[bot] session saved to ${res.dir}`);
+  alertOwnerDone(session, reason);
   return res;
 }
 
@@ -599,17 +752,18 @@ async function onInteraction(i) {
 
   if (sub === 'export') return offerExport(i);
   if (sub === 'transpose') return transposeUser(i);
+  if (sub === 'changelog') return showChangelog(i);
 
   if (sub === 'help') {
-    return i.reply({ content: HELP, flags: MessageFlags.Ephemeral });
+    return i.reply({ content: helpText(version), flags: MessageFlags.Ephemeral });
   }
 
   if (sub === 'status') {
     // The live recording, if any, then any stopped ones still being finished.
     const now = Date.now();
     const here = [current, ...[...finishing.keys()].filter((s) => s.guild.id === i.guildId)].filter(Boolean);
-    const content = here.length ? here.map((s) => describe(s.snapshot, now)).join('\n\n') : describeLast(lastFinished.get(i.guildId));
-    return i.reply({ content, flags: MessageFlags.Ephemeral });
+    const content = here.length ? here.map((s) => describe(s.snapshot, now)).join('\n\n') : describeLast(lastFinished.get(i.guildId), swept.get(i.guildId));
+    return i.reply({ content: `${content}\n${versionLine(version)}`, flags: MessageFlags.Ephemeral });
   }
 
   // Recordings are being suspended or finished; changing them now would race that.
@@ -626,16 +780,13 @@ async function onInteraction(i) {
     if (sub === 'resume' && !current.resume()) {
       return i.reply({ content: 'Not paused.', flags: MessageFlags.Ephemeral });
     }
-    // Like the start notice, everyone in the call should know.
+    // Like the start notice: said once, where the command was run.
     const notice =
       sub === 'pause'
         ? `⏸️ **Recording of ${name} paused** by ${i.user}. Nothing said or posted now is saved. \`/scribe resume\` continues.`
         : `🔴 **Recording of ${name} resumed** by ${i.user}. ` +
           (recordChat ? 'Everything said in the channel and posted in the server is being saved again.' : 'Everything said in the channel is being saved again.');
     await i.reply(notice);
-    if (current.voiceChannel.isTextBased() && current.voiceChannel.id !== i.channelId) {
-      await current.voiceChannel.send(notice).catch(() => {});
-    }
     return;
   }
 
@@ -681,42 +832,70 @@ async function onInteraction(i) {
     return i.deferred ? i.editReply(msg) : i.followUp(msg);
   }
   sessions.set(i.guildId, session);
+  wearNick(session);
   alertOwner(session, i.user);
 
-  // Everyone in the call should know they are being recorded.
-  const notice =
-    `🔴 **Recording and transcribing ${voiceChannel.name}**, started by ${i.user}. ` +
-    (recordChat
-      ? `Everything said in the channel, and every message posted in this server's text channels, is being saved. `
-      : `Everything said in the channel is being saved. `) +
-    (cfg.liveNotes ? `Live notes are kept as the call goes, so the transcript so far can be read during the call. ` : '') +
-    `Use \`/scribe stop\` to end it.`;
+  // Everyone in the call should know they are being recorded: one text
+  // notice, where the command was run, and Scribby says so over the call.
+  const notice = startNotice({ channelName: voiceChannel.name, starter: String(i.user), recordChat, liveNotes: cfg.liveNotes });
   if (i.deferred) await i.editReply(notice);
   else await i.channel.send(notice);
-  if (voiceChannel.isTextBased() && voiceChannel.id !== i.channelId) {
-    await voiceChannel.send(notice).catch(() => {});
-  }
+  tell(session, 'start', { name: 'everyone', toldIn: i.channel });
 }
 
-/** RecordingSession -> ids of people already told it is recording */
+/** RecordingSession -> { seen: ids of people already greeted, lastTextAt: when the join line was last posted } */
 const greeted = new WeakMap();
 
-// Tell anyone who joins mid-recording that they are being recorded, once per
-// person per session, in the voice channel's own chat where it has one.
+function greetedIn(session) {
+  let g = greeted.get(session);
+  if (!g) greeted.set(session, (g = { seen: new Set(), lastTextAt: 0 }));
+  return g;
+}
+
+/**
+ * Let the call know it is being recorded, the way SCRIBBYDASCRIBE_JOIN_NOTICE
+ * says (src/notice.js): Scribby's spoken greeting, a short line in the
+ * voice channel's chat, both or neither. A greeting that cannot be said is
+ * logged and becomes the short line instead. The line is posted at most
+ * once every few minutes, however many people arrive, and only where the
+ * text notice did not already go (`toldIn`). Nothing here can fail the
+ * recording: every failure is caught, and the caller does not wait.
+ * @param {'start' | 'join' | 'resume'} event
+ * @param {{ name: string, toldIn?: import('discord.js').TextBasedChannel | null }} o
+ */
+function tell(session, event, { name, toldIn = null }) {
+  return tellAsync(session, event, { name, toldIn }).catch((err) => console.error('[bot] recording notice failed:', err));
+}
+
+async function tellAsync(session, event, { name, toldIn }) {
+  const plan = noticePlan({ event, mode: cfg.joinNotice });
+  const channelName = session.voiceChannel.name;
+  let said = false;
+  if (plan.speak) {
+    said = await session.say(greeting({ phrase: cfg.ttsPhrase, name, channelName, recordChat }));
+    if (said) session.mark(greetedMark(name));
+  }
+  // The join line in text mode, or the quiet stand-in for a greeting that
+  // could not be said. Start and resume already posted their notice.
+  const wantsText = event === 'join' ? plan.text : false;
+  if (!wantsText && !(plan.speak && !said)) return;
+  if (session.stopping) return;
+  const chat = session.voiceChannel.isTextBased() ? session.voiceChannel : session.textChannel;
+  if (!chat || chat.id === toldIn?.id) return;
+  const g = greetedIn(session);
+  const now = Date.now();
+  if (!textDue(g.lastTextAt, now)) return;
+  g.lastTextAt = now;
+  await chat.send({ content: joinLine({ channelName, recordChat, paused: Boolean(session.pausedAt) }), allowedMentions: { parse: [] } }).catch(() => {});
+}
+
+// Greet anyone who joins mid-recording, once per person per session.
 function greetJoiner(session, oldState, newState) {
   if (session.stopping || !joinedRecording(oldState, newState, session.voiceChannel.id)) return;
-  const seen = greeted.get(session) ?? new Set();
-  greeted.set(session, seen);
-  if (seen.has(newState.id)) return;
-  seen.add(newState.id);
-  const notice = joinNotice({
-    mention: `<@${newState.id}>`,
-    channelName: session.voiceChannel.name,
-    recordChat,
-    paused: Boolean(session.pausedAt),
-  });
-  const where = session.voiceChannel.isTextBased() ? session.voiceChannel : session.textChannel;
-  where?.send({ content: notice, allowedMentions: { users: [newState.id] } }).catch(() => {});
+  const g = greetedIn(session);
+  if (g.seen.has(newState.id)) return;
+  g.seen.add(newState.id);
+  tell(session, 'join', { name: newState.member?.displayName ?? 'there' });
 }
 
 // Leave on our own once everyone else has gone.

@@ -1,6 +1,8 @@
 // All configuration comes from the environment, so the same image runs
 // anywhere. Secrets (the bot token) belong in an env file, never in Nix.
 
+import { DEFAULT_MODE, DEFAULT_PHRASE, DEFAULT_VOICE, MODES } from './notice.js';
+
 function int(name, fallback) {
   const raw = process.env[name];
   if (raw === undefined || raw === '') return fallback;
@@ -30,6 +32,12 @@ function str(name, fallback) {
   return raw === undefined || raw === '' ? fallback : raw;
 }
 
+function choice(name, fallback, allowed) {
+  const raw = str(name, fallback).toLowerCase();
+  if (!allowed.includes(raw)) throw new Error(`${name} must be one of ${allowed.join(', ')}, got "${raw}"`);
+  return raw;
+}
+
 /** The speech-to-text worker's settings; needs no Discord token. */
 export function loadWorkerConfig() {
   return {
@@ -42,6 +50,19 @@ export function loadWorkerConfig() {
     // 'transcribe', or 'translate' (speech in any language to English text).
     whisperTask: str('WHISPER_TASK', 'transcribe'),
     whisperThreads: int('WHISPER_THREADS', 0),
+    // The hallucination sieve (worker/segment_filter.py). A segment is
+    // dropped when Whisper's no_speech_prob is above the first, or when its
+    // text is a stock Whisper invention ("Thank you.", "You", subtitle
+    // credits) and either its avg_logprob is below the second or the clip is
+    // shorter than the third (ms). null: the worker's defaults (0.6, -1.0,
+    // 1500). Each drop is logged with its numbers at debug level.
+    whisperMaxNoSpeech: float('WHISPER_MAX_NO_SPEECH', null),
+    whisperMinLogprob: float('WHISPER_MIN_LOGPROB', null),
+    whisperMinPhraseMs: int('WHISPER_MIN_PHRASE_MS', null),
+    whisperLogLevel: str('WHISPER_LOG_LEVEL', null),
+    // House words for every server, comma-separated, on top of the per-server
+    // glossary files under <dataDir>/glossary/ (src/vocabulary.js).
+    glossary: str('SCRIBBYDASCRIBE_GLOSSARY', ''),
   };
 }
 
@@ -60,6 +81,16 @@ export function loadConfig() {
     // Also keep text messages posted anywhere in the server while recording.
     // Needs the Message Content intent switched on in the developer portal.
     recordChat: bool('SCRIBBYDASCRIBE_RECORD_CHAT', true),
+    // A text attachment posted in chat while recording (Markdown, .txt,
+    // JSON, CSV, or anything served as text/*) up to this many bytes is
+    // downloaded into the session folder as it arrives and inlined in the
+    // transcript, since Discord's CDN links expire. Bigger files, images and
+    // audio stay links. 0 keeps every attachment as a link.
+    attachmentMaxBytes: int('SCRIBBYDASCRIBE_ATTACHMENT_MAX_BYTES', 256 * 1024),
+    // How many lines of a saved attachment live.md shows under the chat
+    // line, with a pointer to the file for the rest. The transcript always
+    // has all of it.
+    attachmentLiveLines: int('SCRIBBYDASCRIBE_ATTACHMENT_LIVE_LINES', 40),
     // Where /scribe export saves files too big to upload to Discord.
     exportDir: str('SCRIBBYDASCRIBE_EXPORT_DIR', '/data/exports'),
     // A speaker's clip ends after this much silence (ms).
@@ -75,6 +106,15 @@ export function loadConfig() {
     // Keep live.md in each session folder: the transcript so far, growing as
     // the call goes, for reading during the call (Ready Room, tail -f).
     liveNotes: bool('SCRIBBYDASCRIBE_LIVE_NOTES', true),
+    // Watch `inbox/` in each session folder while the call goes: a Markdown
+    // file dropped there (by Ready Room, say) is posted into the call's text
+    // channel and recorded in the transcript. See "Posting into a call" in
+    // the README.
+    inbox: bool('SCRIBBYDASCRIBE_INBOX', true),
+    // How often the inbox is listed (ms), on top of the fs.watch events. The
+    // sessions folder is a podman volume, where watch events can go missing,
+    // so the poll is the guarantee and the watch is what makes it quick.
+    inboxPollMs: int('SCRIBBYDASCRIBE_INBOX_POLL_MS', 2_000),
     // Leave and finish the session after the bot has been alone this long (ms).
     aloneTimeoutMs: int('SCRIBBYDASCRIBE_ALONE_TIMEOUT_MS', 120_000),
     // When the bot is stopped (an update, a reboot), keep recordings where
@@ -84,6 +124,15 @@ export function loadConfig() {
     // ...unless it is down longer than this (ms): then each suspended
     // recording is finished as it stood when the bot went down.
     resumeWindowMs: int('SCRIBBYDASCRIBE_RESUME_WINDOW_MS', 15 * 60_000),
+    // On startup, once suspended recordings are back, close every session
+    // folder a crash left open (session.json still says live, no
+    // resume.json): mark it ended, note it in live.md, and build the
+    // transcript from what is on disk. See src/sweep.js.
+    sweepStale: bool('SCRIBBYDASCRIBE_SWEEP_STALE', true),
+    // Wear "<name> (recording)" as the bot's nickname in a server while it
+    // records there, and put the old one back when the recording ends. Needs
+    // the Change Nickname permission; without it the nickname stays as it is.
+    recordingNickname: bool('SCRIBBYDASCRIBE_RECORDING_NICKNAME', true),
     // ffmpeg is used to encode the per-speaker aligned tracks.
     ffmpeg: str('SCRIBBYDASCRIBE_FFMPEG', 'ffmpeg'),
     // /scribe transpose (party mode): how close (cosine similarity, 0-1) a
@@ -98,5 +147,22 @@ export function loadConfig() {
     // owner) unless SCRIBBYDASCRIBE_OWNER_ID names a user.
     notifyOwner: bool('SCRIBBYDASCRIBE_NOTIFY_OWNER', true),
     ownerId: str('SCRIBBYDASCRIBE_OWNER_ID', null),
+    // How the call is told it is being recorded, beyond the one text notice
+    // /scribe start posts where it was run: 'speak' (Scribby says a greeting
+    // over the call, on start and once to each person who joins), 'text' (a
+    // short line in the voice channel's chat, at most one every few
+    // minutes), 'both' or 'none'. See src/notice.js.
+    joinNotice: choice('SCRIBBYDASCRIBE_JOIN_NOTICE', DEFAULT_MODE, MODES),
+    // What Scribby says. {name} is who is greeted ("everyone" on start),
+    // {channel} the voice channel, {chat} ", text chat included" when chat
+    // is recorded.
+    ttsPhrase: str('SCRIBBYDASCRIBE_TTS_PHRASE', DEFAULT_PHRASE),
+    // An espeak-ng voice (`espeak-ng --voices`), with an optional variant
+    // after a plus sign, e.g. en-gb-x-rp+m3 or en-us+f2.
+    ttsVoice: str('SCRIBBYDASCRIBE_TTS_VOICE', DEFAULT_VOICE),
+    // ...and its speed, in words per minute.
+    ttsSpeed: int('SCRIBBYDASCRIBE_TTS_SPEED', 150),
+    // espeak-ng synthesises the greeting; ffmpeg (above) converts it.
+    espeak: str('SCRIBBYDASCRIBE_ESPEAK', 'espeak-ng'),
   };
 }

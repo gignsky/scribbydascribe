@@ -1,18 +1,54 @@
+# roll-flow config -- see github.com/gignsky/roll-flow/blob/main/docs/config.md
+#
+# Branch model: roll/N-MMDD-slug -> rolling -> master. master is what
+# .dotfiles pins (github:gignsky/scribbydascribe/master), so a promotion is a
+# release: spacedock picks it up on its next `nix flake update scribbydascribe`.
+# Gates are shell commands run from the repo root; any failure blocks
+# `rf verify`, `rf graduate` and `rf promote`.
+
 config_version = 1
 repo_root = "/home/gig/local_repos/scribbydascribe"
 rolling_branch = "rolling"
 stable_branch = "master"
 roll_prefix = "roll/"
+
+# package.json (and package-lock.json's root version) carries the release
+# version. rf marks it X.Y.Z-roll<N> on `rf create`, resolves it on graduate
+# and finalizes it on promote; nix/package.nix reads it from package.json, so
+# the Nix package and image always agree with it. A promotion is refused until
+# package.json is ahead of master.
 version_gate = true
 tag_on_promote = true
 tag_on_graduate = true
 push_tag = true
 dev_versions = true
+version_manifest = "npm"
+
 mode = "manage"
 username = "gig"
 hosts = []
-roll_to_rolling_gates = []
-rolling_to_main_gates = []
+
+# roll/* -> rolling: quick. The flake evaluates, the lockfile matches
+# package.json, the unit tests pass (the Whisper speech round trip is skipped),
+# and the program builds, which also catches a stale npmDepsHash.
+roll_to_rolling_gates = [
+    "nix flake check",
+    "nix develop --command npm ci",
+    "SCRIBBYDASCRIBE_SKIP_E2E=1 nix develop --command npm test",
+    "nix build .#scribbydascribe --no-link",
+]
+
+# rolling -> master: everything spacedock will run. The full test suite with
+# the Opus -> Whisper round trip (downloads a Whisper model on first run), the
+# program, and the OCI image itself.
+rolling_to_main_gates = [
+    "nix flake check",
+    "nix develop --command npm ci",
+    "nix develop --command npm test",
+    "nix build .#scribbydascribe --no-link",
+    "nix build --no-link",
+]
+
 host_gates = []
 clean_protect = []
 pull_mode = "ff-only"
@@ -20,7 +56,22 @@ lazygit_command = "lazygit"
 bacon_command = "bacon"
 claude_command = "claude"
 editor_command = ""
-version_manifest = "auto"
-rebuild_menu = []
+
+# The TUI's `n`. This is not a NixOS config, so the built-in nixos-rebuild menu
+# would be wrong here; these build and test the bot instead.
+[[rebuild_menu]]
+key = "p"
+label = "build the program (runs the unit tests)"
+commands = ["nix build .#scribbydascribe"]
+
+[[rebuild_menu]]
+key = "i"
+label = "build the OCI image"
+commands = ["nix build"]
+
+[[rebuild_menu]]
+key = "t"
+label = "npm test in the dev shell (incl. the Whisper round trip)"
+commands = ["nix develop --command npm test"]
 
 [host_active]

@@ -2,23 +2,30 @@
 // session snapshot (RecordingSession#snapshot), so they are easy to test.
 
 import { clock } from './output.js';
+import { versionLine } from './changelog.js';
 
 export const HELP = [
   '**scribbydascribe** records this server\'s voice calls and writes a transcript labelled by speaker.',
   '',
-  '`/scribe start`: join your voice channel and start recording, along with messages posted in this server\'s text channels. Everyone in the call is told.',
+  '`/scribe start`: join your voice channel and start recording, along with messages posted in this server\'s text channels. Scribby says so to the call, and greets anyone who joins later.',
   '`/scribe pause`: stop capturing but stay in the call. Nothing said or posted while paused is saved.',
   '`/scribe resume`: start capturing again after a pause.',
   '`/scribe stop`: end the recording. A progress message keeps count of the transcription backlog until the transcript is posted here.',
   '`/scribe status`: what is being recorded and whether transcription is keeping up, or how far along a stopped recording\'s transcript is, with a rough time left.',
   '`/scribe export`: pick past sessions and get their transcripts combined into one JSONL, CSV or Markdown file, or get their call audio.',
   '`/scribe transpose @user [names]`: split that account\'s shared mic into named party members, best-effort by voice (e.g. `Alice, Bob`). Leave names blank to stop splitting them. Offers to re-split a past recording of theirs too.',
+  '`/scribe changelog [roll]`: what changed in this build, one line per roll; give a roll number for its full entry with the steps to test it, or `all` for the whole changelog as a file.',
   '`/scribe help`: this message.',
   '`/roll [dice] [for]`: roll dice, like `d20`, `2d6+3`, `4d6kh3` (keep the highest 3) or `2d20kh1+5` (advantage). A roll made during a recording goes into its transcript.',
   '',
   'The bot also stops by itself two minutes after everyone has left the call.',
   'After a stop, the transcript is posted here as `transcript.md`.',
 ].join('\n');
+
+/** The help text, ending with the line that names the running build. */
+export function helpText(version) {
+  return `${HELP}\n${versionLine(version)}`;
+}
 
 /** A text progress bar, e.g. `▓▓▓▓▓▓░░░░ 60%`. */
 export function bar(done, total, width = 10) {
@@ -129,12 +136,14 @@ export function finishedLine(r) {
  * recording ended, so "Not recording" is not mistaken for "lost".
  * @param {{ channelName: string, finishedAt: number, lines: number, posted: boolean, postedIn?: string } | undefined} last
  */
-export function describeLast(last) {
-  if (!last) return 'Not recording.';
+export function describeLast(last, swept = 0) {
+  const note = swept > 0 ? ` ${swept} recording(s) from before the restart ${swept === 1 ? 'was' : 'were'} closed when the bot started.` : '';
+  if (!last) return `Not recording.${note}`;
   const when = `<t:${Math.floor(last.finishedAt / 1000)}:R>`;
   return (
     `Not recording. The last recording, of **${last.channelName}**, finished ${when} with ${last.lines} line(s)` +
-    (last.posted ? `; its transcript was posted${last.postedIn ? ` in ${last.postedIn}` : ''}.` : ', but its transcript could not be posted. It is saved on the host.')
+    (last.posted ? `; its transcript was posted${last.postedIn ? ` in ${last.postedIn}` : ''}.` : ', but its transcript could not be posted. It is saved on the host.') +
+    note
   );
 }
 
@@ -148,23 +157,8 @@ export function joinedRecording(oldState, newState, channelId) {
   return !(newState.member?.user?.bot ?? true);
 }
 
-/**
- * The notice for someone who joins a call that is already being recorded,
- * so they hear it from the bot rather than relying on whoever started it.
- */
-export function joinNotice({ mention, channelName, recordChat, paused }) {
-  const what = recordChat
-    ? 'what is said here, and messages posted in this server\'s text channels, are being saved'
-    : 'what is said here is being saved';
-  const state = paused ? ' (paused right now, so nothing is being captured until someone runs `/scribe resume`)' : '';
-  return (
-    `🔴 ${mention}, **${channelName} is being recorded and transcribed**${state}: ${what}. ` +
-    `If you'd rather not be recorded, leave the call or ask for \`/scribe stop\`.`
-  );
-}
-
-/** Bot permissions the invite asks for: View Channels, Send Messages, Attach Files, Connect. */
-export const INVITE_PERMISSIONS = '1084416';
+/** Bot permissions the invite asks for: View Channels, Send Messages, Attach Files, Connect, Change Nickname. */
+export const INVITE_PERMISSIONS = '68193280';
 
 /** The guild-install invite URL for an application. */
 export function inviteUrl(applicationId) {
@@ -181,6 +175,16 @@ export function ownerOf(application) {
 /** The owner hears about every recording except the ones they start. */
 export function shouldAlertOwner({ notify, ownerId, starterId }) {
   return Boolean(notify && ownerId && starterId !== ownerId);
+}
+
+/**
+ * The DM the owner gets when someone else's recording ends, so they know
+ * whether the bot can be taken down for an update. `running` is how many
+ * other recordings the bot still has going (live, or finishing a transcript).
+ */
+export function ownerDone({ guildName, channelName, durationMs, reason, running }) {
+  const rest = running > 0 ? `${running} recording(s) still running.` : 'Scribby is idle, safe to update.';
+  return `⏹️ The recording of **${channelName}** in **${guildName}** ended after ${clock(durationMs)} (${reason}). ${rest}`;
 }
 
 /** The DM the owner gets when someone else starts a recording. */

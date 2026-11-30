@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { loadWorkerConfig } from './config.js';
 import { Transcriber } from './transcriber.js';
+import { vocabularyFor } from './vocabulary.js';
 import { wavHeader } from './audio.js';
 import { Endpointer, LIVE_SAMPLE_RATE, formatLine, formatHeader, parseSource } from './live.js';
 
@@ -131,6 +132,9 @@ const emitLine = (offsetMs, label, text) => {
 
 const workDir = mkdtempSync(join(tmpdir(), 'scribby-live-'));
 const transcriber = new Transcriber(cfg);
+// SCRIBBYDASCRIBE_GLOSSARY primes Whisper with house words here too; the
+// source labels (`-s me=...`) are the only names it knows.
+const vocabulary = vocabularyFor({ names: sources.map((s) => s.label), glossary: cfg.glossary.split(',') });
 const inflight = new Set();
 let clipSeq = 0;
 let lastBacklogWarn = 0;
@@ -140,7 +144,7 @@ function onClip(label, clip) {
   const job = (async () => {
     try {
       await writeFile(wavPath, Buffer.concat([wavHeader(clip.pcm.length, LIVE_SAMPLE_RATE), clip.pcm]));
-      const res = await transcriber.transcribe(wavPath, clip.durationMs);
+      const res = await transcriber.transcribe(wavPath, clip.durationMs, { vocabulary });
       const text = res.segments.map((s) => s.text).join(' ');
       if (text) emitLine(clip.startMs + Math.round((res.segments[0]?.start ?? 0) * 1000), label, text);
     } catch (e) {

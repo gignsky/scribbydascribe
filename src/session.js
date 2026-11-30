@@ -1,7 +1,7 @@
 // One recording of one voice channel: join, capture each speaker's audio as
 // separate clips, transcribe as it goes, and write the results when stopped.
 
-import { mkdir, readFile, readdir, rm, writeFile, appendFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, writeFile, appendFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   joinVoiceChannel,
@@ -14,7 +14,11 @@ import { ClipBuilder, stereoToMono, toWav } from './audio.js';
 import { buildLines, buildTracks, clock, toJson, toMarkdown, toSrt } from './output.js';
 import { SpeakerClusters, rawSpeakerId } from './diarize.js';
 import { getMembers } from './transpose.js';
-import { LIVE_FILE, liveChat, liveHeader, liveMark, liveSpeech } from './livenotes.js';
+import { LIVE_FILE, liveAttachment, liveChat, liveHeader, liveMark, liveSpeech } from './livenotes.js';
+import { DEFAULT_AUTHOR, INBOX_DIR, Inbox, PostError, messageFor } from './inbox.js';
+import { Announcer } from './tts.js';
+import { attachmentPath, saveAttachment, shouldSave } from './attachments.js';
+import { loadGlossary, vocabularyFor } from './vocabulary.js';
 
 function stamp(d) {
   return d.toISOString().replace(/[:]/g, '-').replace(/\..+$/, '');
@@ -32,14 +36,18 @@ export class Suspended extends Error {
   }
 }
 
-/** Join a voice channel and wait until the connection is usable. */
-async function connectVoice(voiceChannel) {
+/**
+ * Join a voice channel and wait until the connection is usable. The bot
+ * joins muted unless it is going to speak (the recording greeting): Discord
+ * does not pass on audio from a self-muted member.
+ */
+async function connectVoice(voiceChannel, { selfMute = true } = {}) {
   const connection = joinVoiceChannel({
     channelId: voiceChannel.id,
     guildId: voiceChannel.guild.id,
     adapterCreator: voiceChannel.guild.voiceAdapterCreator,
     selfDeaf: false, // must hear to record
-    selfMute: true,
+    selfMute,
   });
   try {
     await entersState(connection, VoiceConnectionStatus.Ready, 20_000);
@@ -114,11 +122,16 @@ export class RecordingSession {
   #drain = null; // { atMs, audioDoneMs } when stopped, to estimate time left
   #chat = []; // text messages posted in the server while recording
   #chatWrites = Promise.resolve(); // keeps chat.jsonl appends in order
+  #downloads = new Set(); // in-flight chat attachment downloads
   #done = new Set(); // clip files whose job has settled, to requeue the rest after a restart
   #writes = new Set(); // clip files still being written to disk
   #suspended = false; // shutting down for a restart: unfinished work is kept, not failed
   #liveWrites = Promise.resolve(); // keeps live.md appends in order
+  #inbox = null; // the inbox/ watcher, while posts are accepted
+  #announcer = null; // Scribby's voice, made on the first thing it says
+  #glossary = null; // Promise<string[]>: the server's house words, read once per session
   #connect;
+  #fetch;
 
   /**
    * @param {object} o
@@ -127,10 +140,12 @@ export class RecordingSession {
    * @param {import('discord.js').User} o.startedBy
    * @param {(reason: string) => unknown} [o.onLost] called if the voice connection drops for good
    * @param {(channel: import('discord.js').VoiceBasedChannel) => Promise<import('@discordjs/voice').VoiceConnection>} [o.connect] for tests
+   * @param {typeof fetch} [o.fetch] downloads chat attachments; for tests
    */
-  constructor({ cfg, transcriber, voiceChannel, textChannel, startedBy, onLost = (reason) => this.stop(reason), connect = connectVoice }) {
+  constructor({ cfg, transcriber, voiceChannel, textChannel, startedBy, onLost = (reason) => this.stop(reason), connect = connectVoice, fetch = globalThis.fetch }) {
     this.onLost = onLost;
     this.#connect = connect;
+    this.#fetch = fetch;
     this.#cfg = cfg;
     this.#transcriber = transcriber;
     this.voiceChannel = voiceChannel;
@@ -159,18 +174,105 @@ export class RecordingSession {
     this.dir = join(this.#cfg.dataDir, `${stamp(now)}_${this.voiceChannel.name.replace(/[^\w-]+/g, '_')}`);
     await mkdir(join(this.dir, 'clips'), { recursive: true });
     await mkdir(join(this.dir, 'tracks'), { recursive: true });
-    this.connection = await this.#connect(this.voiceChannel);
+    this.connection = await this.#connect(this.voiceChannel, { selfMute: !this.speaks });
 
     // The sync anchor: every timestamp in the outputs is an offset from here.
     this.startedAt = Date.now();
     this.#live(liveHeader({ ...this.meta, startedBy: this.startedBy.tag }));
     await this.#writeMeta();
     this.#watchConnection();
+    await this.#openInbox();
   }
 
   /** Whether this session keeps live notes (live.md) as it goes. */
   get liveNotes() {
     return this.#cfg.liveNotes !== false;
+  }
+
+  /** Whether this session takes posts from its inbox/ folder. See inbox.js. */
+  get inbox() {
+    return this.#cfg.inbox !== false;
+  }
+
+  #newInbox() {
+    return new Inbox({
+      dir: join(this.dir, INBOX_DIR),
+      pollMs: this.#cfg.inboxPollMs ?? 2_000,
+      held: () => this.pausedAt > 0,
+      post: (name, post) => this.#post(name, post),
+      log: (m) => console.log(`[inbox] ${this.voiceChannel.name}: ${m}`),
+    });
+  }
+
+  /** Start taking posts: at the start, and again after a restart. */
+  async #openInbox() {
+    if (!this.inbox || this.#inbox) return;
+    this.#inbox = this.#newInbox();
+    await this.#inbox.start();
+  }
+
+  /**
+   * Stop taking posts, waiting for one in flight. With a reason, whatever
+   * is still waiting is filed under failed/ with it; without one (a restart)
+   * it stays where it is for the restore.
+   */
+  async #closeInbox(why = null) {
+    const inbox = this.#inbox ?? (this.inbox && this.dir ? this.#newInbox() : null);
+    this.#inbox = null;
+    if (!inbox) return;
+    await inbox.stop();
+    if (why) await inbox.abandon(why);
+  }
+
+  /**
+   * One inbox file: post it in Discord, then record it like a /roll. Thrown
+   * errors are the reason in the file's .error sidecar.
+   * @param {string} name the file's name in inbox/
+   * @param {{ author: string, channel: string|null, title: string|null, body: string }} post
+   */
+  async #post(name, post) {
+    let channel = this.textChannel;
+    if (post.channel) {
+      channel = await this.guild.channels.fetch(post.channel).catch(() => null);
+      if (!channel) throw new PostError(`channel ${post.channel} is not in ${this.guild.name}`);
+    }
+    if (!channel) throw new PostError('the recording has no text channel to post in; name one with "channel:" in the front matter');
+    if (typeof channel.isTextBased === 'function' && !channel.isTextBased()) throw new PostError(`#${channel.name} is not a text channel`);
+    const at = Date.now();
+    // Nobody gets pinged by a post, whatever it mentions.
+    const payload = { ...messageFor(post, name), allowedMentions: { parse: [] } };
+    let sent;
+    try {
+      sent = await channel.send(payload);
+    } catch (err) {
+      throw new PostError(`Discord refused the message: ${err.message}`);
+    }
+    const attachments = [...(sent?.attachments?.values?.() ?? [])].map((a) => ({ name: a.name, url: a.url }));
+    this.recordPost({ at, messageId: sent?.id ?? null, channel, author: post.author, text: post.body.trimEnd(), attachments, file: name });
+  }
+
+  /** Whether Scribby greets the call out loud (SCRIBBYDASCRIBE_JOIN_NOTICE). */
+  get speaks() {
+    return this.#cfg.joinNotice === 'speak' || this.#cfg.joinNotice === 'both';
+  }
+
+  /**
+   * Say something over the call, after anything Scribby is already saying.
+   * Resolves true once it has been heard to the end; false, with the reason
+   * logged, if it could not be said (no espeak-ng, playback failed, the
+   * call is over). Never rejects, so a failed greeting cannot touch the
+   * recording.
+   * @returns {Promise<boolean>}
+   */
+  async say(text) {
+    if (this.stopping || this.#suspended || !this.connection) return false;
+    this.#announcer ??= new Announcer(this.#cfg);
+    return this.#announcer.say(this.connection, text);
+  }
+
+  /** A note about the recording itself in live.md, e.g. that someone was greeted. */
+  mark(text) {
+    this.#liveMark(text);
   }
 
   /** Append to live.md, in order, after everything appended before. */
@@ -218,6 +320,10 @@ export class RecordingSession {
 
   #listen(userId) {
     if (this.stopping || this.pausedAt || this.#active.has(userId)) return;
+    // Discord does not play a member's own audio back to them, but be sure:
+    // Scribby's greeting is never part of the recording, and nor are other
+    // bots (music, soundboards).
+    if (userId === this.guild.client?.user?.id) return;
     const member = this.guild.members.cache.get(userId);
     if (member?.user.bot) return;
     this.#name(userId); // warm the cache
@@ -301,6 +407,33 @@ export class RecordingSession {
     return promise;
   }
 
+  /**
+   * The house vocabulary Whisper is primed with for a clip (see
+   * src/vocabulary.js): the display names of everyone in the voice channel
+   * right now, then everyone who has spoken or posted in this recording,
+   * then the server's glossary. The channel's member list is Discord's own
+   * cache, kept current as people join and leave, so a joiner's name is in
+   * the vocabulary from their first clip.
+   * @returns {Promise<{prompt: string, hotwords: string} | null>}
+   */
+  async vocabulary() {
+    this.#glossary ??= loadGlossary({ dataDir: this.#cfg.dataDir, guildId: this.guild.id, envList: this.#cfg.glossary }).catch(
+      (err) => {
+        console.warn(`[session] glossary unavailable: ${err.message}`);
+        return [];
+      },
+    );
+    const names = [];
+    const botId = this.guild.client?.user?.id;
+    for (const m of this.voiceChannel.members?.values?.() ?? []) {
+      if (m.user?.bot || m.id === botId) continue;
+      names.push(m.displayName ?? m.user?.username);
+    }
+    for (const name of this.#names.values()) names.push(name);
+    for (const entry of this.#chat) if (!entry.bot) names.push(entry.author);
+    return vocabularyFor({ names: names.filter((n) => typeof n === 'string'), glossary: await this.#glossary });
+  }
+
   /** Transcribe one clip once its file is on disk. */
   #transcribeClip(clip, written = Promise.resolve()) {
     const { speakerId, offsetMs, durationMs, file } = clip;
@@ -312,7 +445,8 @@ export class RecordingSession {
         if (!transcribe) return;
         const speaker = await this.#name(speakerId);
         const diarizer = await this.#diarizerFor(speakerId);
-        const res = await this.#transcriber.transcribe(join(this.dir, file), durationMs, { embed: Boolean(diarizer) });
+        const vocabulary = await this.vocabulary();
+        const res = await this.#transcriber.transcribe(join(this.dir, file), durationMs, { embed: Boolean(diarizer), vocabulary });
         let entrySpeakerId = speakerId;
         let entrySpeaker = speaker;
         if (diarizer && res.embedding) {
@@ -352,7 +486,9 @@ export class RecordingSession {
     // `live` tells a reader of live.md (Ready Room) that the file is still
     // growing; it turns false once the transcript is written.
     const live = this.liveNotes ? { live: this.#phase !== 'done', liveNotes: LIVE_FILE } : {};
-    await writeFile(join(this.dir, 'session.json'), JSON.stringify({ ...this.meta, speakers, ...live, ...extra }, null, 2) + '\n');
+    // `inbox` names the folder a writer can post into, while posts are taken.
+    const inbox = this.inbox && !this.stopping ? { inbox: INBOX_DIR } : {};
+    await writeFile(join(this.dir, 'session.json'), JSON.stringify({ ...this.meta, speakers, ...live, ...inbox, ...extra }, null, 2) + '\n');
   }
 
   /** Where the session is now: recording, paused, or one of the finishing steps. */
@@ -388,12 +524,15 @@ export class RecordingSession {
   /**
    * Keep a text message posted anywhere in the server during the recording,
    * so it lines up with the speech. Like speech, nothing is kept while paused.
+   * Its attachments are kept as links, and the text ones (notes, a handout)
+   * are also downloaded, in the background, since the links expire.
    * @param {import('discord.js').Message} msg
    */
   recordMessage(msg) {
     if (this.stopping || this.pausedAt || !this.startedAt || msg.createdTimestamp < this.startedAt) return false;
     const text = msg.cleanContent;
-    const attachments = [...msg.attachments.values()].map((a) => ({ name: a.name, url: a.url }));
+    const posted = [...msg.attachments.values()];
+    const attachments = posted.map((a) => ({ name: a.name, url: a.url }));
     if (!text && !attachments.length) return false; // stickers, embeds-only, etc.
     const entry = {
       atMs: msg.createdTimestamp - this.startedAt,
@@ -407,7 +546,53 @@ export class RecordingSession {
       attachments,
     };
     this.#addChat(entry);
+    posted.forEach((a, n) => {
+      if (shouldSave(a, this.#cfg.attachmentMaxBytes)) this.#saveAttachment(entry, attachments[n]);
+    });
     return true;
+  }
+
+  /**
+   * Download a chat attachment into the session folder, in the background.
+   * Once saved the entry gets `path` and `bytes` (so the transcript, written
+   * later, inlines it) and live.md gets the content as a paragraph of its
+   * own: the chat line went out as the message arrived, and live.md is only
+   * ever appended to, so the content refers back to the message's time
+   * rather than sitting under the line. A failed download keeps the entry
+   * as a link and says why in the log; it never touches the recording.
+   */
+  #saveAttachment(entry, attachment) {
+    const job = saveAttachment({
+      dir: this.dir,
+      messageId: entry.messageId,
+      attachment,
+      maxBytes: this.#cfg.attachmentMaxBytes,
+      fetch: this.#fetch,
+    })
+      .then(({ path, bytes, content }) => {
+        attachment.path = path;
+        attachment.bytes = bytes;
+        this.#live(liveAttachment(entry, attachment, content, { maxLines: this.#cfg.attachmentLiveLines }));
+      })
+      .catch((err) => console.error(`[session] saving attachment ${attachment.name} (message ${entry.messageId}) failed, keeping the link:`, err.message))
+      .finally(() => this.#downloads.delete(job));
+    this.#downloads.add(job);
+  }
+
+  /** The content of every saved chat attachment, by path, for the transcript. */
+  async #attachmentContents(chat) {
+    const contents = new Map();
+    for (const m of chat) {
+      for (const a of m.attachments ?? []) {
+        if (!a.path) continue;
+        try {
+          contents.set(a.path, await readFile(join(this.dir, a.path), 'utf8'));
+        } catch (err) {
+          console.error(`[session] reading saved attachment ${a.path} failed, leaving the link:`, err.message);
+        }
+      }
+    }
+    return contents;
   }
 
   /**
@@ -427,6 +612,30 @@ export class RecordingSession {
       bot: false,
       text,
       attachments: [],
+    });
+    return true;
+  }
+
+  /**
+   * A post from the inbox, after it went out: the bot's own messages are
+   * never recorded, so, like a /roll, it goes in here, credited to the
+   * front-matter author. The inbox holds posts while the recording is
+   * paused, so this does not check the pause: a post that began before one
+   * and landed during it still belongs to the recording.
+   */
+  recordPost({ at = Date.now(), messageId = null, channel, author = DEFAULT_AUTHOR, text, attachments = [], file = null }) {
+    if (!this.startedAt || at < this.startedAt) return false;
+    this.#addChat({
+      atMs: at - this.startedAt,
+      messageId,
+      channelId: channel?.id ?? null,
+      channel: channel?.name ?? channel?.id ?? null,
+      authorId: this.guild.client?.user?.id ?? null,
+      author,
+      bot: true,
+      text,
+      attachments,
+      post: file,
     });
     return true;
   }
@@ -479,6 +688,7 @@ export class RecordingSession {
     // Anyone already talking won't raise a fresh 'start' until they next go
     // quiet, so pick them up now.
     for (const userId of this.connection.receiver.speaking.users.keys()) this.#listen(userId);
+    this.#inbox?.kick(); // posts that waited out the pause
     this.#writeMeta().catch((err) => console.error('[session] writing session.json failed:', err.message));
     return true;
   }
@@ -504,7 +714,10 @@ export class RecordingSession {
     this.#phase = 'transcribing';
     // Flush every open clip, then hang up.
     this.#flushActive();
+    this.#announcer?.stop();
     this.connection?.destroy();
+    // A post in flight goes out and is recorded; the rest are filed as failed.
+    await this.#closeInbox('the recording stopped before this was posted');
 
     this.#drain = { atMs: Date.now(), audioDoneMs: this.#audioDoneMs };
     while (this.#jobs.size) await Promise.allSettled([...this.#jobs]);
@@ -512,12 +725,13 @@ export class RecordingSession {
 
     this.#phase = 'writing';
     await this.#chatWrites;
+    await Promise.allSettled([...this.#downloads]); // a file posted just before the stop
     this.#live('_Live notes end here. transcript.md has the finished transcript._\n');
     await this.#liveWrites;
     const meta = this.meta;
     const lines = buildLines(this.#entries);
     const chat = [...this.#chat].sort((a, b) => a.atMs - b.atMs);
-    const md = toMarkdown(meta, lines, chat);
+    const md = toMarkdown(meta, lines, chat, await this.#attachmentContents(chat));
     await writeFile(join(this.dir, 'transcript.md'), md);
     await writeFile(join(this.dir, 'transcript.srt'), toSrt(lines));
     await writeFile(join(this.dir, 'transcript.json'), toJson(meta, lines, this.#clips, chat));
@@ -568,8 +782,10 @@ export class RecordingSession {
         this.#liveMark('Recording paused while the bot restarts.', this.suspendedAt);
       }
       this.#flushActive();
+      this.#announcer?.stop();
       this.connection?.destroy();
     }
+    await this.#closeInbox(); // files still waiting are picked up after the restart
     await Promise.allSettled([...this.#writes]);
     return true;
   }
@@ -577,6 +793,7 @@ export class RecordingSession {
   /** Resolves when no transcription is in flight and chat is on disk. */
   async settled() {
     while (this.#jobs.size) await Promise.allSettled([...this.#jobs]);
+    await Promise.allSettled([...this.#downloads]);
     await this.#chatWrites;
   }
 
@@ -636,6 +853,7 @@ export class RecordingSession {
     const byFile = new Map((await readJsonl(join(s.dir, 'events.jsonl'))).map((e) => [e.file, e]));
     s.#entries = [...byFile.values()];
     s.#chat = await readJsonl(join(s.dir, 'chat.jsonl'));
+    await s.#recoverAttachments();
     s.#done = new Set([...state.done, ...byFile.keys()]);
     for (const c of s.#clips) {
       const transcribe = c.durationMs >= s.#cfg.minClipMs;
@@ -646,6 +864,33 @@ export class RecordingSession {
     }
     await rm(join(s.dir, RESUME_FILE), { force: true });
     return s;
+  }
+
+  /**
+   * chat.jsonl is written as a message arrives, before its attachments are
+   * downloaded, so after a restart no entry says which were saved. The
+   * saved file's path is fixed by the message id and name, so an attachment
+   * whose file is in the folder is adopted from there; a text attachment
+   * with no file (the bot went down mid-download, or before it started) is
+   * retried once, in the background, since Discord's link usually still
+   * works for a day. A retry that fails leaves the link, like a first try.
+   * An inbox post's file (the body sent as an attachment) is skipped: its
+   * whole body is already the entry's text.
+   */
+  async #recoverAttachments() {
+    for (const entry of this.#chat) {
+      if (entry.post) continue;
+      for (const a of entry.attachments ?? []) {
+        if (a.path || !shouldSave(a, this.#cfg.attachmentMaxBytes)) continue;
+        const path = attachmentPath(entry.messageId, a.name);
+        try {
+          a.bytes = (await stat(join(this.dir, path))).size;
+          a.path = path;
+        } catch {
+          this.#saveAttachment(entry, a);
+        }
+      }
+    }
   }
 
   /** Whether the session had been stopped, and was finishing, when it was suspended. */
@@ -660,7 +905,7 @@ export class RecordingSession {
 
   /** Back into the call after a restart, recording again unless someone had paused it. */
   async rejoin() {
-    this.connection = await this.#connect(this.voiceChannel);
+    this.connection = await this.#connect(this.voiceChannel, { selfMute: !this.speaks });
     this.#watchConnection();
     const last = this.#pauses.at(-1);
     if (last?.restart && last.endMs == null) {
@@ -670,6 +915,7 @@ export class RecordingSession {
     }
     if (!this.pausedAt) for (const userId of this.connection.receiver.speaking.users.keys()) this.#listen(userId);
     this.#writeMeta().catch((err) => console.error('[session] writing session.json failed:', err.message));
+    await this.#openInbox();
   }
 
   /** Not coming back: the session ends where the restart began. Then stop() it. */

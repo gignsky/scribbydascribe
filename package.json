@@ -1,6 +1,6 @@
 {
   "name": "scribbydascribe",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Discord bot that records a voice call and writes a per-speaker, timestamped transcript",
   "type": "module",
   "main": "src/index.js",
@@ -11,7 +11,7 @@
   "scripts": {
     "start": "node src/index.js",
     "live": "node src/cli.js",
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-timeout=300000 --test-force-exit test/*.test.js",
     "deps": "node -e \"import('@discordjs/voice').then(v => console.log(v.generateDependencyReport()))\""
   },
   "engines": {

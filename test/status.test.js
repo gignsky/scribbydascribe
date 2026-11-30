@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HELP, bar, describe, describeLast, etaMs, finishedLine } from '../src/status.js';
+import { HELP, bar, describe, describeLast, etaMs, finishedLine, helpText } from '../src/status.js';
 import { Throughput } from '../src/transcriber.js';
 import { buildLines, toMarkdown } from '../src/output.js';
 import { RecordingSession } from '../src/session.js';
@@ -24,8 +24,10 @@ const base = {
   drain: null,
 };
 
-test('help lists every subcommand', () => {
-  for (const sub of ['start', 'pause', 'resume', 'stop', 'status', 'export', 'transpose', 'help']) assert.match(HELP, new RegExp(`/scribe ${sub}`));
+test('help lists every subcommand, and names the build', () => {
+  for (const sub of ['start', 'pause', 'resume', 'stop', 'status', 'export', 'transpose', 'changelog', 'help']) assert.match(HELP, new RegExp(`/scribe ${sub}`));
+  assert.ok(helpText('0.1.2-roll7').startsWith(HELP));
+  assert.ok(helpText('0.1.2-roll7').endsWith('\n-# Scribby 0.1.2-roll7'));
 });
 
 test('bar fills in proportion and clamps', () => {
@@ -81,6 +83,8 @@ test('the finished line and the status after it', () => {
   assert.match(finishedLine({ channelName: 'Council', lines: 40, posted: false }), /could not be posted/);
 
   assert.equal(describeLast(undefined), 'Not recording.');
+  assert.equal(describeLast(undefined, 1), 'Not recording. 1 recording(s) from before the restart was closed when the bot started.');
+  assert.match(describeLast({ channelName: 'Council', finishedAt: 1_790_000_000_000, lines: 40, posted: true }, 2), /was posted\. 2 recording\(s\) from before the restart were closed when the bot started\.$/);
   assert.equal(
     describeLast({ channelName: 'Council', finishedAt: 1_790_000_000_000, lines: 40, posted: true, postedIn: '<#1>' }),
     'Not recording. The last recording, of **Council**, finished <t:1790000000:R> with 40 line(s); its transcript was posted in <#1>.',

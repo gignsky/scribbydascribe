@@ -57,6 +57,7 @@ export function exportRows(sessions) {
         end_ms: l.endMs,
         start_at: new Date(s.startedAtMs + l.startMs).toISOString(),
         text: l.text,
+        attachments: '',
       });
     }
     for (const m of s.chat ?? []) {
@@ -70,13 +71,14 @@ export function exportRows(sessions) {
         end_ms: m.atMs,
         start_at: new Date(s.startedAtMs + m.atMs).toISOString(),
         text: [m.text, ...(m.attachments ?? []).map((a) => a.url)].filter(Boolean).join(' '),
+        attachments: (m.attachments ?? []).filter((a) => a.path).map((a) => `${s.folder}/${a.path}`).join(' '),
       });
     }
   }
   return rows.sort((a, b) => a.start_at.localeCompare(b.start_at) || a.session.localeCompare(b.session));
 }
 
-export const COLUMNS = ['session', 'guild', 'channel', 'session_started_at', 'kind', 'text_channel', 'speaker', 'speaker_id', 'start_ms', 'end_ms', 'start_at', 'text'];
+export const COLUMNS = ['session', 'guild', 'channel', 'session_started_at', 'kind', 'text_channel', 'speaker', 'speaker_id', 'start_ms', 'end_ms', 'start_at', 'text', 'attachments'];
 
 function csvField(v) {
   const s = v == null ? '' : String(v);
@@ -96,13 +98,38 @@ export function renderExport(rows, format) {
  * transcript.md, oldest first, separated by a rule. Unlike jsonl/csv this
  * keeps each session's own speaker labels and timestamps, since sessions
  * rarely share a timeline worth merging into.
+ * @param {Map<string, string>} [attachments] saved chat attachments' content
+ * by path, from {@link attachmentContents}, to inline as transcript.md does
  */
-export function renderMarkdown(sessions) {
+export function renderMarkdown(sessions, attachments = undefined) {
   const ordered = [...sessions].sort((a, b) => a.startedAtMs - b.startedAtMs);
   if (!ordered.length) return '_No sessions chosen._\n';
   const index = ordered.map((s) => `- ${s.channelName} — ${utc(s.startedAtMs)} UTC`).join('\n');
   const header = `# Combined transcript — ${ordered.length} session(s)\n\n${index}\n\n---\n\n`;
-  return header + ordered.map((s) => toMarkdown(s, s.lines ?? [], s.chat ?? [])).join('\n---\n\n');
+  return header + ordered.map((s) => toMarkdown(s, s.lines ?? [], s.chat ?? [], attachments)).join('\n---\n\n');
+}
+
+/**
+ * The content of the chosen sessions' saved chat attachments, by the path
+ * recorded on each (unique across sessions, since it starts with the
+ * message id). One that cannot be read is left out, so it stays a link.
+ * @returns {Promise<Map<string, string>>}
+ */
+export async function attachmentContents(sessionsDir, sessions) {
+  const out = new Map();
+  for (const s of sessions) {
+    for (const m of s.chat ?? []) {
+      for (const a of m.attachments ?? []) {
+        if (!a.path) continue;
+        try {
+          out.set(a.path, await readFile(join(sessionsDir, s.folder, a.path), 'utf8'));
+        } catch {
+          // left as a link
+        }
+      }
+    }
+  }
+  return out;
 }
 
 /**
