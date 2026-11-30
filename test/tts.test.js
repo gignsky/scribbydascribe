@@ -95,7 +95,7 @@ test('a session that cannot speak says so, and still notes who was told', async 
   const { greetedMark } = await import('../src/notice.js');
   const connects = [];
   const s = new RecordingSession({
-    cfg: { ffmpeg: 'ffmpeg', minClipMs: 400, silenceMs: 800, maxClipMs: 30_000, joinNotice: 'speak', espeak: '/nonexistent/espeak-ng' },
+    cfg: { ffmpeg: 'ffmpeg', minClipMs: 400, silenceMs: 800, maxClipMs: 30_000, joinNotice: 'speak', espeak: '/nonexistent/espeak-ng', inbox: false },
     transcriber: {},
     voiceChannel: { id: 'v', name: 'Council', guild: { id: 'g', name: 'Realm', members: { cache: new Map() } } },
     textChannel: {},
@@ -131,7 +131,7 @@ test('a session that is not going to speak joins muted', async () => {
   const { RecordingSession } = await import('../src/session.js');
   const connects = [];
   const s = new RecordingSession({
-    cfg: { ffmpeg: 'ffmpeg', joinNotice: 'text' },
+    cfg: { ffmpeg: 'ffmpeg', joinNotice: 'text', inbox: false },
     transcriber: {},
     voiceChannel: { id: 'v', name: 'Council', guild: { id: 'g', name: 'Realm', members: { cache: new Map() } } },
     textChannel: {},
