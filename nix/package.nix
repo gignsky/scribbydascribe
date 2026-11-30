@@ -67,7 +67,8 @@ buildNpmPackage {
   checkPhase = ''
     runHook preCheck
     export SCRIBBYDASCRIBE_SKIP_E2E=1
-    node --test test/*.test.js
+    # A test that hangs (it has happened in this sandbox) fails by name after 5 min and the runner still exits.
+    node --test --test-timeout=300000 --test-force-exit test/*.test.js
     runHook postCheck
   '';
 
