@@ -93,6 +93,15 @@ export function loadConfig() {
     // Keep live.md in each session folder: the transcript so far, growing as
     // the call goes, for reading during the call (Ready Room, tail -f).
     liveNotes: bool('SCRIBBYDASCRIBE_LIVE_NOTES', true),
+    // Watch `inbox/` in each session folder while the call goes: a Markdown
+    // file dropped there (by Ready Room, say) is posted into the call's text
+    // channel and recorded in the transcript. See "Posting into a call" in
+    // the README.
+    inbox: bool('SCRIBBYDASCRIBE_INBOX', true),
+    // How often the inbox is listed (ms), on top of the fs.watch events. The
+    // sessions folder is a podman volume, where watch events can go missing,
+    // so the poll is the guarantee and the watch is what makes it quick.
+    inboxPollMs: int('SCRIBBYDASCRIBE_INBOX_POLL_MS', 2_000),
     // Leave and finish the session after the bot has been alone this long (ms).
     aloneTimeoutMs: int('SCRIBBYDASCRIBE_ALONE_TIMEOUT_MS', 120_000),
     // When the bot is stopped (an update, a reboot), keep recordings where
