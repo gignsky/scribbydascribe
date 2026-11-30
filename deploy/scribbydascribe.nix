@@ -52,8 +52,27 @@ in
       WHISPER_DEVICE = "cpu";
       WHISPER_COMPUTE_TYPE = "int8";
       WHISPER_LANGUAGE = "en";
+      # How the call is told it is being recorded. The default, "speak", has
+      # Scribby greet the call out loud (espeak-ng, in the image) on start
+      # and once per joiner, with one text notice where /scribe start was
+      # run; "text" posts a rate-limited line in the voice chat instead,
+      # "both" does both, "none" only the start notice. The words and voice
+      # can be set with SCRIBBYDASCRIBE_TTS_PHRASE / SCRIBBYDASCRIBE_TTS_VOICE
+      # (see the README's Configuration table).
+      SCRIBBYDASCRIBE_JOIN_NOTICE = "speak";
     };
     volumes = [ "/var/lib/scribbydascribe:/data" ];
+    # Posting into a call (README, "Posting into a call"): the bot watches
+    # <session>/inbox/ and posts the Markdown files dropped there. Today the
+    # Ready Room guest mounts /var/lib/scribbydascribe/sessions read-only, so
+    # it can read live.md but cannot post. For the Ready Room side (its own
+    # roll in the ready-room repo) two things have to change there, not here:
+    # the guest's mount of the sessions tree has to be writable, and its
+    # writer has to be able to create files in each session's inbox/, which
+    # the bot creates as root (it runs as root in its container, so root on
+    # the host's volume) with mode 0755. So either the writer is root on that
+    # mount, or inbox/ is made group-writable for a group the guest is in
+    # (a setgid group on the sessions tree and a umask of 002 for the bot).
     # On stop the bot suspends any recording in progress and carries on with
     # it when it starts again (a `nix flake update scribbydascribe` + switch is a
     # restart), which takes a few seconds. With

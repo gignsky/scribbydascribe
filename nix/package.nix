@@ -1,9 +1,11 @@
 {
   lib,
   buildNpmPackage,
+  importNpmLock,
   nodejs_22,
   python3,
   ffmpeg-headless,
+  espeak-ng,
   makeWrapper,
   autoPatchelfHook,
   stdenv,
@@ -17,7 +19,8 @@ let
 in
 buildNpmPackage {
   pname = "scribbydascribe";
-  version = "0.1.1";
+  # rf (roll-flow) owns the version in package.json; follow it.
+  version = (lib.importJSON ../package.json).version;
 
   src = lib.fileset.toSource {
     inherit root;
@@ -31,7 +34,20 @@ buildNpmPackage {
   };
 
   nodejs = nodejs_22;
-  npmDepsHash = "sha256-g6jQ0Jg69NY6LOh9U5wv8BoNDx5lNGoA2BcrvaPzzV8=";
+  # Dependencies come straight from package-lock.json (each entry's resolved
+  # URL and integrity hash), so there is no npmDepsHash to recompute. A fixed
+  # hash would also break on every roll-flow version write, since rf rewrites
+  # the lockfile's root version on create, graduate and promote.
+  npmDeps = importNpmLock {
+    npmRoot = lib.fileset.toSource {
+      inherit root;
+      fileset = lib.fileset.unions [
+        ../package.json
+        ../package-lock.json
+      ];
+    };
+  };
+  npmConfigHook = importNpmLock.npmConfigHook;
   dontNpmBuild = true;
 
   # @snazzah/davey (Discord's DAVE end-to-end encryption) ships a prebuilt
@@ -60,7 +76,8 @@ buildNpmPackage {
     makeWrapper ${nodejs_22}/bin/node $out/bin/scribbydascribe \
       --add-flags $out/lib/scribbydascribe/src/index.js \
       --set-default SCRIBBYDASCRIBE_PYTHON ${python}/bin/python3 \
-      --set-default SCRIBBYDASCRIBE_FFMPEG ${ffmpeg-headless}/bin/ffmpeg
+      --set-default SCRIBBYDASCRIBE_FFMPEG ${ffmpeg-headless}/bin/ffmpeg \
+      --set-default SCRIBBYDASCRIBE_ESPEAK ${espeak-ng}/bin/espeak-ng
     # scribby-live: the same program without Discord, for a local microphone.
     # It records through parecord or pw-record from the host's PATH.
     makeWrapper ${nodejs_22}/bin/node $out/bin/scribby-live \
