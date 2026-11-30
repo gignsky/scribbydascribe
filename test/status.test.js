@@ -81,6 +81,8 @@ test('the finished line and the status after it', () => {
   assert.match(finishedLine({ channelName: 'Council', lines: 40, posted: false }), /could not be posted/);
 
   assert.equal(describeLast(undefined), 'Not recording.');
+  assert.equal(describeLast(undefined, 1), 'Not recording. 1 recording(s) from before the restart was closed when the bot started.');
+  assert.match(describeLast({ channelName: 'Council', finishedAt: 1_790_000_000_000, lines: 40, posted: true }, 2), /was posted\. 2 recording\(s\) from before the restart were closed when the bot started\.$/);
   assert.equal(
     describeLast({ channelName: 'Council', finishedAt: 1_790_000_000_000, lines: 40, posted: true, postedIn: '<#1>' }),
     'Not recording. The last recording, of **Council**, finished <t:1790000000:R> with 40 line(s); its transcript was posted in <#1>.',

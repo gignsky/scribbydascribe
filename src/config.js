@@ -92,6 +92,15 @@ export function loadConfig() {
     // ...unless it is down longer than this (ms): then each suspended
     // recording is finished as it stood when the bot went down.
     resumeWindowMs: int('SCRIBBYDASCRIBE_RESUME_WINDOW_MS', 15 * 60_000),
+    // On startup, once suspended recordings are back, close every session
+    // folder a crash left open (session.json still says live, no
+    // resume.json): mark it ended, note it in live.md, and build the
+    // transcript from what is on disk. See src/sweep.js.
+    sweepStale: bool('SCRIBBYDASCRIBE_SWEEP_STALE', true),
+    // Wear "<name> (recording)" as the bot's nickname in a server while it
+    // records there, and put the old one back when the recording ends. Needs
+    // the Change Nickname permission; without it the nickname stays as it is.
+    recordingNickname: bool('SCRIBBYDASCRIBE_RECORDING_NICKNAME', true),
     // ffmpeg is used to encode the per-speaker aligned tracks.
     ffmpeg: str('SCRIBBYDASCRIBE_FFMPEG', 'ffmpeg'),
     // /scribe transpose (party mode): how close (cosine similarity, 0-1) a

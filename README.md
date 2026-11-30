@@ -36,7 +36,7 @@ Each person's line comes from their own audio stream, so speakers are never gues
 
 ## Getting Scribby on your server
 
-**[Add Scribby to your server](https://discord.com/oauth2/authorize?client_id=1552827800128327680&permissions=1084416&integration_type=0&scope=bot+applications.commands)**
+**[Add Scribby to your server](https://discord.com/oauth2/authorize?client_id=1552827800128327680&permissions=68193280&integration_type=0&scope=bot+applications.commands)**
 
 Someone with **Manage Server** opens that link and picks your server. That is the whole install: nothing to host and no token to set up. The maintainer gets a note whenever a recording starts, so new servers don't go unnoticed.
 
@@ -46,6 +46,7 @@ The link asks for only what the bot uses:
 |---|---|
 | View Channels, Send Messages, Attach Files | To announce recordings and post the transcript files |
 | Connect | To join the voice channel it records |
+| Change Nickname | To call itself `Scribby (recording)` while it records; it manages without |
 | Slash commands (`applications.commands`) | So `/scribe` and `/roll` show up |
 
 Then:
@@ -60,7 +61,8 @@ Please read this before you record anyone.
 
 - **Everyone is told.** `/scribe start` posts one notice, in the channel it was run in, and Scribby then says so out loud in the call: a short greeting that the call is being recorded and transcribed. Anyone who joins while it is recording gets the same greeting, by name, once. The chat is not pinged for each arrival; the maintainer can switch the greeting to a rate-limited text line instead (`SCRIBBYDASCRIBE_JOIN_NOTICE`, below). Pausing and resuming are announced where the command was run.
 - **What is kept:** the audio of each speaker, the transcript, and, while recording, messages posted in any text channel the bot can see (a channel hidden from the bot's role is never read, and the maintainer can turn chat recording off altogether). Nothing is captured while a recording is paused.
-- **Live notes:** while a recording runs, the transcript so far is also kept on the host as it is transcribed (`live.md`), so the maintainer's own tools can read the call while it is still going. The start announcement says so.
+- **Live notes:** while a recording runs, the transcript so far is also kept on the host as it is transcribed (`live.md`), so the maintainer's own tools (the Ready Room, and Claude through it) can read the call while it is still going. The start announcement says so.
+- **The name says so.** While it records, the bot's nickname in the server reads `Scribby (recording)`, so anyone looking at the member list can tell.
 - **Where it lives:** on the maintainer's own machine, not a cloud service. Speech is turned into text on that machine too (with Whisper), so audio is never sent to a transcription company.
 - **Who sees it:** the transcript is posted in your server. Exports only ever show your own server's sessions to people in your server.
 - **Opting out:** anyone who doesn't want to be recorded can leave the call or ask for `/scribe stop`. Ask everyone first: in some places (several US states, and much of Europe) recording a conversation needs everyone's consent, not just one person's.
@@ -105,7 +107,11 @@ A suspended recording is finished instead of resumed, as it stood when the bot w
 - Nobody is left in the voice channel when it comes back.
 - It cannot rejoin the channel.
 
-Nothing said while the bot was down is recorded, and neither is chat posted then. A crash, as opposed to a stop, does not get the chance to save state. Its session folder keeps the clips and `events.jsonl`, but the recording is not resumed. Set `SCRIBBYDASCRIBE_RESUME_AFTER_RESTART=false` to finish every recording on a stop, as before.
+Nothing said while the bot was down is recorded, and neither is chat posted then. Set `SCRIBBYDASCRIBE_RESUME_AFTER_RESTART=false` to finish every recording on a stop, as before.
+
+A crash, as opposed to a stop, does not get the chance to save state, so its recording is not resumed. Its session folder keeps the clips, `events.jsonl` and `chat.jsonl`, and the next start closes it: once any suspended recordings are back, every session folder whose `session.json` still says `live` and that has no `resume.json` is marked ended (`live: false`, `closedBy: "startup sweep"`, `closedAt`, and `stoppedAt` set to the last line in `live.md`, or failing that the folder's last change), `live.md` gets a final `_[HH:MM:SS] Recording ended: the bot was restarted without a chance to finish._`, and where anything had been transcribed `transcript.md`, `.srt` and `.json` are built from `events.jsonl` and `chat.jsonl`, so `/scribe export` can find it. Clips the worker never reached stay clips, speaker tracks are not built, nothing is posted to Discord and nothing is deleted; `session.json`'s `transcript` field says what was done. One log line per closed folder, and `/scribe status` mentions them until the next restart. `SCRIBBYDASCRIBE_SWEEP_STALE=false` turns the sweep off.
+
+While a recording runs, the bot's nickname in that server reads `<its name> (recording)`, and the nickname it had comes back when the recording ends. A restart keeps it on, since the recording carries on; after a crash the next start takes it off wherever nothing is being recorded. This needs the Change Nickname permission; without it the bot logs once, per server, that it could not, and records all the same. `SCRIBBYDASCRIBE_RECORDING_NICKNAME=false` turns it off.
 
 A pause does not stop the session clock. The paused stretch is silence in the audio tracks and a gap in the transcript, marked with a line like `_[00:12:30] Recording paused by Gig for 00:03:10._`, so every later timestamp still matches the wall clock. `session.json` and `transcript.json` list the pauses (`pauses`, `pausedMs`).
 
@@ -121,7 +127,7 @@ While a recording runs, `live.md` in the session folder grows as each clip is tr
 
 Clips are transcribed as they finish, not in the order they were said, so a line can land a few seconds out of sequence; every line carries its own time. A line appears after the speaker pauses, or after 10 s of unbroken speech (`SCRIBBYDASCRIBE_MAX_CLIP_MS`), plus however long transcription takes. If transcription is behind, `/scribe status` says by how much.
 
-`session.json` has `"live": true` while the file is still growing, and `false` once the transcript is written. A crash, as opposed to a stop, can leave it `true`, so a reader should also look at when `live.md` last changed. After a stop, lines still being transcribed land after the `Recording stopped` note, and the file ends with `_Live notes end here…_`. Across a restart the same file carries on, with the gap noted. Set `SCRIBBYDASCRIBE_LIVE_NOTES=false` to stop keeping it.
+`session.json` has `"live": true` while the file is still growing, and `false` once the transcript is written. A crash, as opposed to a stop, leaves it `true` until the bot next starts, which closes the session (see [Restarts and updates](#restarts-and-updates)); in the meantime a reader should also look at when `live.md` last changed. After a stop, lines still being transcribed land after the `Recording stopped` note, and the file ends with `_Live notes end here…_`. Across a restart the same file carries on, with the gap noted. Set `SCRIBBYDASCRIBE_LIVE_NOTES=false` to stop keeping it.
 
 ### Party mode (`/scribe transpose`)
 
@@ -168,7 +174,7 @@ An `audio` export is one Ogg Opus file per session, named after its folder: the 
 | `events.jsonl` | Transcribed clips, appended as the call goes, so a crash still leaves a record. |
 | `chat.jsonl` | Text messages posted anywhere in the server during the recording, appended as they arrive. They are also interleaved into `transcript.md` (marked 💬) and listed under `chat` in `transcript.json`. |
 | `resume.json` | Only while the bot is down mid-recording: what it needs to carry on. It is removed when the session is picked up again. |
-| `session.json` | Metadata. `startedAtMs` is the sync anchor: every timestamp is an offset from it. `live` says whether `live.md` is still growing. |
+| `session.json` | Metadata. `startedAtMs` is the sync anchor: every timestamp is an offset from it. `live` says whether `live.md` is still growing. A session a crash left open and the next start closed has `closedBy: "startup sweep"`, `closedAt`, and `transcript` saying whether one could be built. |
 | `tracks/<name>.ogg` | One track per speaker. Every track is exactly as long as the session and is silent while that person isn't talking. |
 | `tracks/mix.ogg` | All speakers mixed together. |
 | `clips/*.wav` | The raw clips, one per speaking turn. |
@@ -185,20 +191,20 @@ The rest of this README is for whoever hosts the bot.
 2. On the same **Bot** page, under Privileged Gateway Intents, switch on **Message Content Intent**. This lets the bot record text chat alongside the call. It is the only privileged intent needed; without it, voice is still recorded.
 3. Build the invite URL. Open **OAuth2 → URL Generator** and set:
    - **Scopes:** tick both `bot` and `applications.commands`. Without `applications.commands` the bot joins but the server gets no slash commands. The **Bot Permissions** box appears only after you tick `bot`.
-   - **Bot Permissions:** View Channels, Send Messages and Attach Files (under Text Permissions), and Connect (under Voice Permissions). Nothing else is needed.
+   - **Bot Permissions:** View Channels, Send Messages and Attach Files (under Text Permissions), Connect (under Voice Permissions), and Change Nickname (under General Permissions, for the `(recording)` nickname; without it the bot logs that it cannot and records all the same). Nothing else is needed.
    - **Integration Type:** Guild Install.
    - **Redirect URL:** leave it empty.
 
    The generated URL should look like this, with your application ID from **General Information** (the hosted Scribby's is `1552827800128327680`, used in the link at the top):
    ```
-   https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&permissions=1084416&integration_type=0&scope=bot+applications.commands
+   https://discord.com/oauth2/authorize?client_id=<APPLICATION_ID>&permissions=68193280&integration_type=0&scope=bot+applications.commands
    ```
-   `1084416` is those four permissions together, so you can also type the URL by hand. The bot also prints this link to its log when it starts (`[bot] invite link: …`). Open it, pick the server, and authorize. You need Manage Server on that server. Use the same URL for every server you add the bot to.
+   `68193280` is those five permissions together, so you can also type the URL by hand. A server that added the bot before Change Nickname was asked for can grant it under Server Settings → Roles → the bot's role, with no need to invite it again. The bot also prints this link to its log when it starts (`[bot] invite link: …`). Open it, pick the server, and authorize. You need Manage Server on that server. Use the same URL for every server you add the bot to.
 
    Chat is only recorded from text channels where the bot has View Channels, so hide a channel from the bot's role to keep it out.
 4. Optional: to control who may record, use Server Settings → Integrations → scribbydascribe.
 5. For anyone but you to add the bot, **Public Bot** must be on under **Bot**. Turn it off to keep the invite link to yourself.
-6. You get a DM whenever someone else starts a recording, on any server (see `SCRIBBYDASCRIBE_NOTIFY_OWNER` below).
+6. You get a DM whenever someone else starts a recording, on any server, and another when it ends saying whether the bot is now idle and safe to update (see `SCRIBBYDASCRIBE_NOTIFY_OWNER` below).
 
 **If a server has the bot but no commands:**
 - `DISCORD_GUILD_ID` may be set (see the deployment section below). It registers the commands in that one server only, so any other server gets none. Remove it to register them everywhere. Global commands can take up to an hour to appear.
@@ -238,10 +244,12 @@ These are all environment variables. The defaults suit spacedock.
 | `SCRIBBYDASCRIBE_ALONE_TIMEOUT_MS` | `120000` | How long the bot stays alone in the channel before it stops. |
 | `SCRIBBYDASCRIBE_RESUME_AFTER_RESTART` | `true` | On a container stop, suspend recordings and carry on with them when the bot starts again, instead of finishing them. |
 | `SCRIBBYDASCRIBE_RESUME_WINDOW_MS` | `900000` | If the bot is down longer than this, suspended recordings are finished as they stood instead of resumed. |
+| `SCRIBBYDASCRIBE_SWEEP_STALE` | `true` | On startup, close the recordings a crash left open: mark them ended in `session.json` and `live.md`, and build their transcripts from what is on disk. See [Restarts and updates](#restarts-and-updates). |
+| `SCRIBBYDASCRIBE_RECORDING_NICKNAME` | `true` | Wear `<name> (recording)` as the bot's nickname in a server while it records there, and put the old one back when the recording ends. Needs the Change Nickname permission. |
 | `SCRIBBYDASCRIBE_RECORD_CHAT` | `true` | Also record text messages posted in the server while recording. Needs the Message Content intent. |
 | `SCRIBBYDASCRIBE_EXPORT_DIR` | `/data/exports` | Where an export too big to upload to Discord is saved. On spacedock that is `/var/lib/scribbydascribe/exports`. |
 | `SCRIBBYDASCRIBE_VOICE_SPLIT_THRESHOLD` | `0.75` | `/scribe transpose`'s voice-matching cosine similarity (0-1). Lower catches more of the same person's lines but blurs similar voices together; higher keeps voices apart but can splinter one person into several. |
-| `SCRIBBYDASCRIBE_NOTIFY_OWNER` | `true` | DM the bot's owner whenever someone else starts a recording, on any server: who started it, the server, the voice channel and a link to it. Recordings the owner starts are not reported. The owner must share a server with the bot and accept DMs from it. |
+| `SCRIBBYDASCRIBE_NOTIFY_OWNER` | `true` | DM the bot's owner whenever someone else starts a recording, on any server: who started it, the server, the voice channel and a link to it. A second DM when that recording ends says how long it ran and whether any other recording is still running, ending "Scribby is idle, safe to update" when none is. Recordings the owner starts are not reported. The owner must share a server with the bot and accept DMs from it. |
 | `SCRIBBYDASCRIBE_OWNER_ID` | the application's owner | The Discord user ID to DM instead of the application's owner (or, for an app owned by a team, the team's owner). |
 | `SCRIBBYDASCRIBE_JOIN_NOTICE` | `speak` | How the call is told it is being recorded, beyond the one text notice `/scribe start` posts: `speak` (Scribby says a greeting over the call, on start and once to each person who joins), `text` (a short line in the voice channel's chat instead, at most one every five minutes), `both`, or `none`. See [Recording notices](#recording-notices). |
 | `SCRIBBYDASCRIBE_TTS_PHRASE` | Scribby's greeting | What is said. `{name}` is who is greeted (`everyone` on start), `{channel}` the voice channel, and `{chat}` becomes `, text chat included` when chat is recorded. The default: "Greetings, {name}! Scribby the Scribe here, quill inked and ready. {channel} is being recorded and transcribed{chat}, so everything you say goes in the book. Speak clearly; I write down exactly what I hear." |

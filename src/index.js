@@ -27,6 +27,8 @@ import {
 import { loadConfig } from './config.js';
 import { intentsFor, isDisallowedIntents, probeChatIntent } from './intents.js';
 import { RecordingSession, Suspended, findSuspended } from './session.js';
+import { sweepStale } from './sweep.js';
+import { isRecordingNick, restoreNick, wearRecordingNick } from './nickname.js';
 import { Transcriber } from './transcriber.js';
 import { clock } from './output.js';
 import {
@@ -37,11 +39,12 @@ import {
   inviteUrl,
   joinedRecording,
   ownerAlert,
+  ownerDone,
   ownerOf,
   shouldAlertOwner,
 } from './status.js';
 import { roll } from './dice.js';
-import { greetedMark, greeting, joinLine, noticePlan, textDue } from './notice.js';
+import { greetedMark, greeting, joinLine, noticePlan, startNotice, textDue } from './notice.js';
 import {
   FORMATS,
   MAX_CHOICES,
@@ -382,12 +385,81 @@ async function onReady(c) {
     }
   }
   // Once only: a voice-only reconnect fires ready again.
-  resuming ??= resumeSuspended(c).catch((err) => console.error('[bot] resuming recordings failed:', err));
+  resuming ??= resumeSuspended(c)
+    .catch((err) => console.error('[bot] resuming recordings failed:', err))
+    .then(() => closeStale())
+    .then(() => tidyNicknames(c));
 }
 
 let resuming = null;
 /** The user told about recordings someone else starts (see SCRIBBYDASCRIBE_NOTIFY_OWNER). */
 let ownerId = null;
+/** guildId -> how many recordings a crash had left open there, closed at this start (see closeStale) */
+const swept = new Map();
+
+/**
+ * Close the recordings a crash left open (session.json still live, no
+ * resume.json): after the suspended ones are back, so theirs are not
+ * mistaken for stale, and leaving alone whatever is recording or finishing
+ * now. Never fails the start.
+ */
+async function closeStale() {
+  if (!cfg.sweepStale) return;
+  try {
+    const active = [...sessions.values(), ...finishing.keys()].map((s) => s.dir);
+    for (const r of await sweepStale(cfg.dataDir, { active })) swept.set(r.guildId, (swept.get(r.guildId) ?? 0) + 1);
+  } catch (err) {
+    console.error('[bot] closing stale recordings failed:', err);
+  }
+}
+
+/** guildId -> the nickname to put back when the recording there ends */
+const nicknames = new Map();
+/** guilds already told, once, that the nickname cannot be changed */
+const nickWarned = new Set();
+
+function warnNick(guild, err) {
+  if (nickWarned.has(guild.id)) return;
+  nickWarned.add(guild.id);
+  console.warn(`[bot] could not change the nickname in ${guild.name} (the bot needs Change Nickname): ${err.message}`);
+}
+
+async function me(guild) {
+  return guild.members.me ?? (await guild.members.fetchMe());
+}
+
+/** "<name> (recording)" while the session runs in its server. Never throws. */
+async function wearNick(session) {
+  if (!cfg.recordingNickname) return;
+  const { guild } = session;
+  try {
+    nicknames.set(guild.id, await wearRecordingNick(await me(guild)));
+  } catch (err) {
+    warnNick(guild, err);
+  }
+}
+
+/** The nickname from before the recording, or the name under the suffix when that is not known. Never throws. */
+async function dropNick(guild) {
+  if (!cfg.recordingNickname) return;
+  const previous = nicknames.get(guild.id);
+  nicknames.delete(guild.id);
+  try {
+    await restoreNick(await me(guild), previous);
+  } catch (err) {
+    warnNick(guild, err);
+  }
+}
+
+/** After a crash the recording nickname is still on: take it off wherever nothing is recording. */
+async function tidyNicknames(c) {
+  if (!cfg.recordingNickname) return;
+  for (const guild of c.guilds.cache.values()) {
+    if (sessions.has(guild.id) || !isRecordingNick(guild.members.me?.nickname)) continue;
+    console.log(`[bot] taking the recording nickname off in ${guild.name}: nothing is being recorded there`);
+    await dropNick(guild);
+  }
+}
 
 // DM the owner that a recording started, unless they started it. A failed DM
 // (DMs closed, no shared server) is logged and never gets in the recording's way.
@@ -404,6 +476,24 @@ function alertOwner(session, starter) {
   client.users
     .send(ownerId, { content, allowedMentions: { parse: [] } })
     .catch((err) => console.error('[bot] could not tell the owner about a new recording:', err.message));
+}
+
+// ...and that it has ended, with whether the bot is now idle, so an update
+// does not land in the middle of someone else's call. Once per recording;
+// a restart mid-transcript is not an end.
+function alertOwnerDone(session, reason) {
+  if (!shouldAlertOwner({ notify: cfg.notifyOwner, ownerId, starterId: session.startedBy.id })) return;
+  const running = sessions.size + [...finishing.keys()].filter((s) => s !== session).length;
+  const content = ownerDone({
+    guildName: session.guild.name,
+    channelName: session.voiceChannel.name,
+    durationMs: session.meta.durationMs,
+    reason,
+    running,
+  });
+  client.users
+    .send(ownerId, { content, allowedMentions: { parse: [] } })
+    .catch((err) => console.error('[bot] could not tell the owner a recording ended:', err.message));
 }
 
 /** Pick up every recording the last shutdown left suspended. */
@@ -462,6 +552,7 @@ async function resumeOne(c, state) {
   }
 
   sessions.set(guild.id, session);
+  wearNick(session); // still on from before the restart, as a rule
   console.log(`[bot] resumed recording ${name} after ${down} down`);
   const notice = session.pausedAt
     ? `⏸️ **scribbydascribe is back** after a restart (${down}). The recording of ${name} is still paused; \`/scribe resume\` continues.`
@@ -528,6 +619,9 @@ async function postTranscript(session, reason, progress) {
     clearTimeout(aloneTimers.get(session.guild.id));
     aloneTimers.delete(session.guild.id);
   }
+  // The call is over as far as the server can see, however long the
+  // transcript takes; unless a newer recording has the name already.
+  if (!sessions.has(session.guild.id)) dropNick(session.guild);
 
   const stopping = session.stop(reason);
   if (!progress) {
@@ -542,7 +636,10 @@ async function postTranscript(session, reason, progress) {
   try {
     res = await stopping;
   } catch (err) {
-    if (!(err instanceof Suspended)) throw err;
+    if (!(err instanceof Suspended)) {
+      alertOwnerDone(session, `${reason}; its transcript failed: ${err.message}`);
+      throw err;
+    }
     stopProgress();
     await progress?.(`⏸️ Transcript of **${session.voiceChannel.name}** on hold: the bot is restarting. It picks up where it left off once the bot is back.`).catch(() => {});
     return null;
@@ -575,6 +672,7 @@ async function postTranscript(session, reason, progress) {
   await progress?.(finishedLine(done)).catch(() => {});
   lastFinished.set(session.guild.id, { ...done, finishedAt: Date.now(), postedIn: session.textChannel.toString?.() });
   console.log(`[bot] session saved to ${res.dir}`);
+  alertOwnerDone(session, reason);
   return res;
 }
 
@@ -607,7 +705,7 @@ async function onInteraction(i) {
     // The live recording, if any, then any stopped ones still being finished.
     const now = Date.now();
     const here = [current, ...[...finishing.keys()].filter((s) => s.guild.id === i.guildId)].filter(Boolean);
-    const content = here.length ? here.map((s) => describe(s.snapshot, now)).join('\n\n') : describeLast(lastFinished.get(i.guildId));
+    const content = here.length ? here.map((s) => describe(s.snapshot, now)).join('\n\n') : describeLast(lastFinished.get(i.guildId), swept.get(i.guildId));
     return i.reply({ content, flags: MessageFlags.Ephemeral });
   }
 
@@ -677,17 +775,12 @@ async function onInteraction(i) {
     return i.deferred ? i.editReply(msg) : i.followUp(msg);
   }
   sessions.set(i.guildId, session);
+  wearNick(session);
   alertOwner(session, i.user);
 
   // Everyone in the call should know they are being recorded: one text
   // notice, where the command was run, and Scribby says so over the call.
-  const notice =
-    `🔴 **Recording and transcribing ${voiceChannel.name}**, started by ${i.user}. ` +
-    (recordChat
-      ? `Everything said in the channel, and every message posted in this server's text channels, is being saved. `
-      : `Everything said in the channel is being saved. `) +
-    (cfg.liveNotes ? `Live notes are kept as the call goes, so the transcript so far can be read during the call. ` : '') +
-    `Use \`/scribe stop\` to end it.`;
+  const notice = startNotice({ channelName: voiceChannel.name, starter: String(i.user), recordChat, liveNotes: cfg.liveNotes });
   if (i.deferred) await i.editReply(notice);
   else await i.channel.send(notice);
   tell(session, 'start', { name: 'everyone', toldIn: i.channel });
