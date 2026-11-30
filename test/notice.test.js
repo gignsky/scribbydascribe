@@ -4,13 +4,29 @@ import {
   DEFAULT_MODE,
   DEFAULT_PHRASE,
   JOIN_TEXT_COOLDOWN_MS,
+  LIVE_NOTES_LINE,
   MODES,
   greetedMark,
   greeting,
   joinLine,
   noticePlan,
+  startNotice,
   textDue,
 } from '../src/notice.js';
+
+test('the start notice says what is saved, who can read along, and how to stop', () => {
+  const full = startNotice({ channelName: 'Council', starter: '<@1>', recordChat: true, liveNotes: true });
+  assert.match(full, /^🔴 \*\*Recording and transcribing Council\*\*, started by <@1>\. /);
+  assert.match(full, /every message posted in this server's text channels/);
+  assert.ok(full.includes(LIVE_NOTES_LINE));
+  assert.equal(LIVE_NOTES_LINE, 'Live notes are on: the Ready Room, and Claude through it, can read this call as it goes.');
+  assert.match(full, /Use `\/scribe stop` to end it\.$/);
+
+  const bare = startNotice({ channelName: 'Council', starter: '<@1>', recordChat: false, liveNotes: false });
+  assert.doesNotMatch(bare, /text channels/);
+  assert.doesNotMatch(bare, /Live notes/);
+  assert.match(bare, /Everything said in the channel is being saved\. Use/);
+});
 
 test('the start notice is always the one text notice; speaking follows the mode', () => {
   assert.deepEqual(noticePlan({ event: 'start', mode: 'speak' }), { speak: true, text: true });
