@@ -62,14 +62,12 @@ test('the join line is rate-limited, never one per joiner', () => {
 
 test('the greeting is Scribby\'s, names the person, and says plainly what is happening', () => {
   const g = greeting({ name: 'Gig', channelName: 'Council', recordChat: true });
-  assert.match(g, /^Greetings, Gig!/);
-  assert.match(g, /Scribby the Scribe/);
-  assert.match(g, /Council is being recorded and transcribed, text chat included/);
+  assert.equal(g, 'Scribby here, Gig: this call is being recorded.');
+  assert.match(g, /being recorded/);
   assert.doesNotMatch(g, /[{}]/, 'every placeholder filled');
 
   const everyone = greeting({ name: 'everyone', channelName: 'Council', recordChat: false });
-  assert.match(everyone, /^Greetings, everyone!/);
-  assert.match(everyone, /Council is being recorded and transcribed, so/);
+  assert.equal(everyone, 'Scribby here, everyone: this call is being recorded.');
   assert.doesNotMatch(everyone, /text chat/);
 });
 
@@ -77,7 +75,8 @@ test('a configured phrase is used as given, placeholders optional', () => {
   assert.equal(greeting({ phrase: 'Hi {name}, {channel} is on the record{chat}.', name: 'Gig', channelName: 'Office', recordChat: true }), 'Hi Gig, Office is on the record, text chat included.');
   assert.equal(greeting({ phrase: 'Recording!  Mind  your words.', name: 'Gig' }), 'Recording! Mind your words.');
   assert.match(DEFAULT_PHRASE, /\{name\}/);
-  assert.match(DEFAULT_PHRASE, /recorded and transcribed/);
+  assert.match(DEFAULT_PHRASE, /being recorded/);
+  assert.ok(DEFAULT_PHRASE.split(/\s+/).length <= 12, 'short enough to speak in about five seconds');
 });
 
 test('the join line pings nobody and reads the same whoever joins', () => {
