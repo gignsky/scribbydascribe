@@ -19,11 +19,10 @@ export const DEFAULT_MODE = 'speak';
  * What Scribby says. `{name}` is who is being greeted ("everyone" for the
  * whole call), `{channel}` the voice channel, and `{chat}` is
  * ", text chat included" when chat is recorded too, else nothing.
+ * The default is one short line (about three seconds spoken): the recording
+ * notice is required at the start of every recorded call, only briefly.
  */
-export const DEFAULT_PHRASE =
-  'Greetings, {name}! Scribby the Scribe here, quill inked and ready. ' +
-  '{channel} is being recorded and transcribed{chat}, so everything you say goes in the book. ' +
-  'Speak clearly; I write down exactly what I hear.';
+export const DEFAULT_PHRASE = 'Scribby here, {name}: this call is being recorded.';
 
 /** espeak-ng's received-pronunciation English: a scribe should sound the part. */
 export const DEFAULT_VOICE = 'en-gb-x-rp';
