@@ -8,6 +8,21 @@ Paths below are spacedock's. Session folders are `/var/lib/scribbydascribe/sessi
 
 Hotfix `hotfix/1-1130-image-version-tag`. The OCI image is now tagged with the `package.json` version (`scribbydascribe:0.1.3`) instead of `latest`, so `podman ps` on spacedock shows which build is running, and `.dotfiles` reads the tag from `imageFile.imageTag`. No behaviour change in the bot, and no configuration.
 
+### Roll 8: a one-line spoken recording notice
+
+
+Branch `roll/8-1214-short-greeting`, tip: this build.
+
+Scribby's spoken greeting was three sentences long. It is now one line: "Scribby here, {name}: this call is being recorded." (old: "Greetings, {name}! Scribby the Scribe here, quill inked and ready. {channel} is being recorded and transcribed{chat}, so everything you say goes in the book. Speak clearly; I write down exactly what I hear."). The notice itself stays: it is still spoken on start, to each joiner and after a resume, and the text notice from `/scribe start` is unchanged. Shorter, not silent. `SCRIBBYDASCRIBE_TTS_PHRASE` still overrides the words.
+
+**Config:** none (`SCRIBBYDASCRIBE_TTS_PHRASE` keeps working and now defaults to the short line).
+
+**How to test**
+
+1. Join a voice channel and run `/scribe start`. The text notice appears where you ran it, as before. In the call, Scribby says "Scribby here, everyone: this call is being recorded." and nothing more, in about three seconds.
+2. Have someone else join. Scribby says "Scribby here, <name>: this call is being recorded." once.
+3. On spacedock, `live.md` in the session folder still has `_[HH:MM:SS] Scribby greeted everyone in the call._` near the top.
+
 ## 0.1.2 (unreleased)
 
 ### Roll 7: a changelog Scribby can read out
